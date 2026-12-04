@@ -1,0 +1,276 @@
+# Apple TV IP Control Plugin for Q-SYS: Build Plan
+
+Dec 3, 2026
+
+> Note: the protocol constants below (frame types, HID codes, HKDF labels, AAD) were written from knowledge of pyatv, not copied from its source. Confirm each one against pyatv's code and a captured transcript before coding it. See the checklist under "Risks and open questions".
+
+## Goal and scope
+
+v1 is a free, open-source plugin that pairs with an Apple TV by PIN and sends every remote command over IP. It runs entirely in Lua on the Core, with no bridge PC and no QIO-IR or Global Caché hardware.
+
+**In v1**
+
+- PIN pairing started from the plugin itself, with no PC tool
+- Every remote key, with press, release and hold
+- Wake, sleep, play/pause, next, previous, volume up/down (volume passes to the TV over CEC)
+- App list and launch by bundle ID
+- Auto-discovery of the Apple TV, plus a manual IP fallback
+- A connection Status control that Reflect can monitor
+- One Apple TV per plugin instance, so a design can hold as many as it needs
+
+**Later (v2)**
+
+- Now-playing title, artist and album art. On tvOS 15+ this likely needs the AirPlay/MRP tunnel, which is a much bigger job than Companion.
+- Text entry for search fields
+
+**Out of scope:** AirPlay streaming and Siri audio.
+
+**How it compares**
+
+| Plugin | Price | Runs on | Pairing | Hardware-tested |
+| --- | --- | --- | --- | --- |
+| [Achkayem Solutions](https://vault.achkayem-solutions.com/vault/drivers/q-sys) | $29.99 per Core intro, trial available | Core, no proxy | PIN | Not stated |
+| [apple-tv-open-control](https://github.com/rob-paprocki/apple-tv-open-control/releases/tag/v1.0.0) | Free | Built on pyatv | PC tool, credentials pasted in | Emulation only, per its author |
+| This plugin | Free, open source | Core, no proxy | PIN, from the plugin | Yes, before Communities submission |
+
+## Protocol overview
+
+Apple's Companion Link is the protocol the iPhone's Apple TV Remote uses on tvOS 15 and later. pyatv documents it and ships a working client, which makes it the reference for this plugin. Every layer below has to be written in Lua.
+
+```
+ Layer              What it is                                                    Module
+ ─────────────────  ────────────────────────────────────────────────────────────  ───────────────
+ Commands           Remote keys (_hidC), media control (_mcc), app launch          companion/
+ Message envelope   OPACK dictionary: _i name, _t type, _x transaction ID, _c      codec/opack
+ Encryption         ChaCha20-Poly1305, a counter per direction, header as AAD  <── Pairing (session keys)
+ Framing            1-byte frame type + 3-byte length, then the payload            codec/frame
+ Transport          TCP socket to the Apple TV Companion port                      Q-SYS TcpSocket
+ Discovery          mDNS query for _companion-link._tcp returns IP and port        net/mdns
+
+ Pairing: pair-setup once with PIN (SRP-6a + Ed25519 identity);
+          pair-verify on every connect (X25519 + Ed25519) -> session keys
+```
+
+Outgoing commands go down the stack and replies come back up. Pairing sits beside the stack and hands the encryption layer its keys.
+
+| Frame type | Name | Used in |
+| --- | --- | --- |
+| 3 | PS_Start | First pair-setup message |
+| 4 | PS_Next | Remaining pair-setup messages |
+| 5 | PV_Start | First pair-verify message |
+| 6 | PV_Next | Remaining pair-verify messages |
+| 8 | E_OPACK | Every encrypted message after verify |
+
+OPACK is Apple's compact binary format for dictionaries, arrays, strings, numbers and raw bytes, a bit like a binary plist. Port the type tags from pyatv's `opack.py` rather than from memory, and test it by round-tripping captured messages.
+
+## Crypto layer
+
+Q-SYS gives you SHA-512, HMAC and secure random bytes natively. Everything else has to be pure Lua. Only SRP is heavy, and it runs once per Apple TV, at pairing.
+
+The built-in [Crypto library](https://help.qsys.com/Content/Control_Scripting/Using_Lua_in_Q-Sys/Crypto.htm) offers AES-128/256 in CBC and ECB, MD5/SHA1/SHA256/SHA512 digests, HMAC, Base64 and `Crypto.GetRandomBytes`. It has no ChaCha20, no elliptic curves and no big-integer math. Q-SYS scripts run [Lua 5.3](https://help.qsys.com/content/Control_Scripting/Using_Lua_in_Q-Sys/Q-SYS_Extensions_to_Lua.htm), which has native 64-bit integers, bitwise operators and `string.pack`. That's what makes pure-Lua crypto practical.
+
+| Primitive | Used for | Native in Q-SYS? | Plan | When it runs |
+| --- | --- | --- | --- | --- |
+| SHA-512 | SRP, Ed25519, HKDF | Yes, `Crypto.Digest` | Native | Often, cheap |
+| HMAC-SHA512 | HKDF | Yes, `Crypto.HMAC` (confirm SHA-512 is accepted) | Native | Often, cheap |
+| HKDF-SHA512 (RFC 5869) | Every key derivation | No | About 20 lines on top of HMAC | Pairing and each connect |
+| Random bytes | Keys, SRP secret, session IDs | Yes, `Crypto.GetRandomBytes` | Native | Pairing and each connect |
+| ChaCha20-Poly1305 (RFC 8439) | Pairing messages 5 and 6, verify messages 2 and 3, every session frame | No | Port a pure-Lua implementation | Every frame |
+| X25519 (RFC 7748) | Ephemeral key exchange in pair-verify | No | Port a pure-Lua implementation | Once per connect |
+| Ed25519 (RFC 8032) | Long-term identity keys and signatures | No | Port a pure-Lua implementation | Pairing, then once per connect |
+| SRP-6a, 3072-bit group, SHA-512 | Pair-setup with the PIN | No | Big-integer library + SRP client | Once per Apple TV |
+
+**Libraries to start from.** philanc's *plc* (Pure Lua Crypto) targets Lua 5.3 and includes ChaCha20, Poly1305, X25519 and Ed25519. edubart's *lua-bint* is an arbitrary-precision integer library for Lua 5.3+. Both are MIT as far as I know; confirm the licenses and credit them in the plugin.
+
+**Making SRP fast enough**
+
+- The client secret *a* only needs 256 random bits. That keeps g^a mod N cheap even though N is 3072 bits.
+- The expensive step is S = (B − k·g^x)^(a + u·x) mod N, with an exponent of roughly 1,000 bits. Use Montgomery multiplication.
+- Use 24-bit limbs (128 limbs for 3072 bits). A product of two limbs then fits in a signed 64-bit integer with room for carries.
+- Run pairing inside a coroutine and resume it from `Timer.CallAfter` every few milliseconds. The script stays responsive and the UI can show "Pairing…".
+
+**Test vectors (all checked in Designer emulation before touching hardware)**
+
+- ChaCha20-Poly1305: RFC 8439 section 2.8.2 AEAD vector
+- X25519: RFC 7748 section 5.2 vectors, plus the 1,000-iteration check
+- Ed25519: RFC 8032 section 7.1, tests 1 to 3
+- HKDF: RFC 5869 only covers SHA-256, so generate SHA-512 vectors with Python's `cryptography` package
+- SRP: generate a full transcript with a fixed secret *a* using Python `srptools` (the library pyatv uses), then match it byte for byte
+
+**Performance budget.** Time each primitive on a real Core in phase 1 and record it here. The numbers that matter: pairing under 30 seconds total, connect (verify) under 2 seconds, and a key press adding under 20 ms.
+
+## Pair-setup and pair-verify
+
+Pairing follows the HomeKit-style handshake that pyatv implements: pair-setup runs once with the PIN and produces long-term keys; pair-verify runs on every connect and produces session keys. All labels below come from that scheme. Confirm each one against pyatv's source and a captured transcript before coding it.
+
+**Message format.** Each pairing step is a TLV8 blob carried in an OPACK dictionary under the key `_pd`. The first pair-setup frame also carries `_pwTy: 1`. TLV8 values longer than 255 bytes are split into back-to-back items of the same type. The 384-byte SRP public keys hit this, so the TLV8 codec must split and join them.
+
+| TLV type | Meaning |
+| --- | --- |
+| 0 | Method |
+| 1 | Identifier |
+| 2 | Salt |
+| 3 | Public key |
+| 4 | Proof |
+| 5 | Encrypted data |
+| 6 | State (step number) |
+| 7 | Error |
+| 10 | Signature |
+
+**Pairing-message nonces** are 12 bytes: 4 zero bytes, then an 8-character ASCII label such as `PS-Msg05`.
+
+**Pair-setup (once per Apple TV)**
+
+1. Send M1: Method 0, State 1, in a PS_Start frame. The Apple TV shows a 4-digit PIN.
+2. Receive M2: Salt (16 bytes) and the Apple TV's SRP public key B (384 bytes).
+3. The user types the PIN into the plugin. Compute SRP-6a with username `Pair-Setup` and the PIN as password: client public key A, proof M1 and shared key K.
+4. Send M3: State 3, public key A, proof M1.
+5. Receive M4: the Apple TV's proof M2. Verify it. A mismatch means a wrong PIN.
+6. Generate the plugin's long-term Ed25519 key pair and a pairing ID (a UUID string).
+7. Derive `controllerX` = HKDF(K, salt `Pair-Setup-Controller-Sign-Salt`, info `Pair-Setup-Controller-Sign-Info`). Sign `controllerX ‖ pairingID ‖ publicKey`.
+8. Encrypt a sub-TLV of {identifier, public key, signature} with key HKDF(K, `Pair-Setup-Encrypt-Salt`, `Pair-Setup-Encrypt-Info`) and nonce `PS-Msg05`. Send it as M5.
+9. Receive M6 and decrypt it with nonce `PS-Msg06`. It holds the Apple TV's identifier, its long-term public key and a signature over `accessoryX ‖ identifier ‖ publicKey`, where accessoryX uses the `Pair-Setup-Accessory-Sign` salt and info. Verify the signature.
+10. Store the credentials: pairing ID, Ed25519 private seed (32 bytes), Apple TV identifier and Apple TV public key (32 bytes).
+
+**Pair-verify (every connect)**
+
+1. Generate an ephemeral X25519 key pair. Send M1 (State 1, ephemeral public key) in a PV_Start frame.
+2. Receive M2: the Apple TV's ephemeral public key plus encrypted data. Compute the X25519 shared secret.
+3. Decrypt M2 with key HKDF(shared, `Pair-Verify-Encrypt-Salt`, `Pair-Verify-Encrypt-Info`) and nonce `PV-Msg02`. Check its signature over `ATV ephemeral ‖ ATV identifier ‖ our ephemeral` with the stored Apple TV public key.
+4. Sign `our ephemeral ‖ pairing ID ‖ ATV ephemeral` with the long-term key. Encrypt with nonce `PV-Msg03` and send as M3.
+5. Receive M4 (State 4). Anything with an Error item means the pairing was removed on the Apple TV, so prompt to pair again.
+6. Derive the session keys from the same shared secret: HKDF with an empty salt and info `ClientEncrypt-main` for what the plugin sends, and `ServerEncrypt-main` for what it receives.
+
+## Encrypted session and commands
+
+Once pair-verify succeeds, every frame is an encrypted OPACK message, and remote keys are short `_hidC` requests. The codes below are from my reading of pyatv's Companion module. Treat them as a starting point to confirm against a capture.
+
+**Encrypted frames**
+
+- Frame type E_OPACK (8). The length in the header counts the ciphertext plus the 16-byte Poly1305 tag.
+- ChaCha20-Poly1305 with a 12-byte nonce: 4 zero bytes, then a 64-bit little-endian counter. Each direction keeps its own counter, starting at 0.
+- The 4-byte frame header is the AAD. Confirm this first; if it's wrong, every frame fails authentication.
+
+**Message envelope (OPACK dictionary)**
+
+| Key | Meaning |
+| --- | --- |
+| `_i` | Message name, for example `_hidC` |
+| `_t` | 1 = event, 2 = request, 3 = response |
+| `_x` | Transaction ID, echoed in the response |
+| `_c` | Content dictionary |
+
+**Startup sequence after verify:** `_systemInfo` (describe the client), then `_sessionStart` with `_srvT: com.apple.tvremoteservices` and a random `_sid`, then `_interest` to register for events such as `_iMC` (media-control state). Copy the exact payloads from a capture.
+
+**Remote keys.** Send `_hidC` with content `{_hBtS: 1, _hidC: code}` for press and `_hBtS: 2` for release. A hold is press, wait, release; pyatv uses about 1 second for a long press.
+
+| Code | Key | Code | Key |
+| --- | --- | --- | --- |
+| 1 | Up | 11 | Screensaver |
+| 2 | Down | 12 | Sleep |
+| 3 | Left | 13 | Wake |
+| 4 | Right | 14 | Play/Pause |
+| 5 | Menu | 15 | Channel up |
+| 6 | Select | 16 | Channel down |
+| 7 | Home | 17 | Guide |
+| 8 | Volume up | 18 | Page up |
+| 9 | Volume down | 19 | Page down |
+| 10 | Siri | | |
+
+**Media control.** `_mcc` with a command number: 1 play, 2 pause, 3 next, 4 previous. The full list (skip, seek, volume level) is in pyatv's Companion API file.
+
+**Apps.** `FetchLaunchableApplicationsEvent` returns bundle IDs and names, which fill a combo box. `_launchApp` with `_bundleID` opens one.
+
+**Power.** Wake (13) and Sleep (12) are HID keys. How to read power state back is an open question for phase 0. The fallback is to treat "connected and responding" as on.
+
+## Plugin architecture
+
+Write the plugin as separate Lua modules and compile them into one `.qplug`. Keep crypto, codecs, networking and the Companion logic apart, so each can be tested alone in emulation.
+
+| Module | Holds |
+| --- | --- |
+| `crypto/` | hkdf, chacha20poly1305, x25519, ed25519, bigint, srp (SHA-512, HMAC and random bytes come from Q-SYS) |
+| `codec/` | tlv8 (with split/join of long values), opack, frame (header parsing, buffering partial TCP reads) |
+| `net/` | mdns discovery, connection state machine, reconnect with backoff |
+| `companion/` | pair-setup, pair-verify, session startup, command senders, event handling |
+| `ui/` | properties, controls, layout pages, help text |
+
+**Build tooling.** The [q-sys-plugin-guide](https://github.com/q-sys-community/q-sys-plugin-guide) template and the Q-SYS VS Code extension support building one `.qplug` from several source files. Keep the crypto modules free of Q-SYS calls so they also run under plain Lua 5.3 on your PC for fast testing.
+
+**Connection state machine:** Idle → Discovering → Connecting → Verifying → Ready. A dropped socket or a failed verify goes back to Discovering after a backoff of 2, 4, 8, then 30 seconds. A verify error that means "not paired" stops there and shows "Pair required".
+
+**Discovery**
+
+- Send an mDNS query for `_companion-link._tcp.local` to 224.0.0.251:5353 from a UdpSocket, and read the SRV record for the port and the A record for the IP.
+- The Core probably runs its own mDNS responder on port 5353. Query from an ephemeral port with the unicast-response (QU) bit set, so answers come straight back to the plugin.
+- Match the device by its name or by the identifier saved at pairing. Re-discover on every reconnect, because the Companion port can change after a reboot.
+- Fallback: a Manual mode property with an IP field, and a probe of the usual Companion ports.
+
+**Credential storage.** This is the gotcha to solve early. Pairing writes the keys at runtime. The Core keeps runtime control values across reboots, but pushing the design again from Designer resets controls to the design's values and would wipe the pairing. Options to test in phase 6:
+
+- Write the credentials to a file in the Core's media storage, keyed by the Apple TV identifier, and read them back at startup.
+- Also show them in a text field with a note to copy them into the design after pairing, as a backup.
+
+**Controls and properties**
+
+- Properties: Discovery (Auto or Manual), Device name, IP address, Debug output
+- Status: a Status control with OK, Initializing, Missing or Fault, so Reflect and Core Manager can see it
+- Pairing: Pair button, PIN entry field, Unpair button, pairing progress text
+- Remote: d-pad, Select, Menu, Home, Play/Pause, Volume up/down, Wake, Sleep, Guide, page and channel keys
+- Apps: app list combo box, Launch button, Refresh button
+
+## Build phases
+
+Build from the bottom up and pass a test at every gate. Phase 0 answers the one question that decides whether the plugin can replace IR: does the Apple TV wake over IP?
+
+1. **Capture and spike (laptop, no Q-SYS).** Install pyatv, pair the Companion protocol with `atvremote`, and log every frame through `atvproxy`. Put the Apple TV to sleep for an hour and try waking it over IP.
+    - Done when: you have saved transcripts of pair-setup, pair-verify, startup and key presses, plus a clear yes or no on waking from sleep.
+2. **Crypto library in emulation.** Port or write each primitive and run the RFC and Python vectors in Designer emulation. Then time each one on a real Core.
+    - Done when: every vector passes and the timing table in the crypto section is filled in.
+3. **Codecs.** TLV8 with long-value splitting, OPACK encode and decode, frame buffering.
+    - Done when: every captured message decodes and re-encodes to the same bytes.
+4. **Pair-setup on hardware.** PIN shows on the TV, the user types it in, credentials are stored.
+    - Done when: pairing works three times in a row, and a wrong PIN shows a clear error.
+5. **Pair-verify and session.** Connect, verify, decrypt the first frame, run the startup sequence.
+    - Done when: the session stays up for 10 minutes and the first `_systemInfo` reply decodes.
+6. **Commands.** All HID keys with hold, media control, app list and launch, wake and sleep.
+    - Done when: every remote button works from a TSC panel and from the UCI Viewer.
+7. **Robustness.** Discovery, Apple TV reboot, Core reboot, DHCP address change, redeploying the design, two or more Apple TVs, a 24-hour soak test.
+    - Done when: the plugin recovers from every one of these without touching it.
+8. **Polish and submit.** UI pages, help text, Status for Reflect, an example design, then the Communities submission.
+    - Done when: the plugin is approved and posted.
+
+## Risks and open questions
+
+The biggest risk is waking from deep sleep. If IP wake isn't reliable, the plugin still replaces IR for everything except power-on. An existing [RTI Apple TV driver](https://driverstore.rticontrol.com/driver/david-bowdler-apple-tv-control) switches to IR when the Apple TV is asleep or IP drops out, which suggests this is a real problem.
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| No reliable wake over IP | IR still needed for power-on | Test in phase 0; offer an optional IR fallback output |
+| Apple changes Companion in a tvOS update | Plugin breaks until fixed | It's an undocumented protocol. An older [Homebridge Apple TV plugin](https://github.com/lukasroegner/homebridge-apple-tv-remote) stopped working at tvOS 15. Watch pyatv's issue tracker after each tvOS release. |
+| Pure-Lua SRP too slow on the Core | Pairing feels stuck | Short secret exponent, Montgomery multiplication, coroutine slices, progress text |
+| Port 5353 conflict with the Core's mDNS responder | No auto-discovery | QU-bit queries from an ephemeral port; manual IP mode |
+| Redeploying the design wipes pairing | Re-pair after every design push | File storage on the Core plus a copyable credentials field |
+| One of the protocol details here is wrong | Hours lost debugging | Check every constant against a phase 0 capture before coding it |
+
+**To confirm against pyatv's source and a capture before writing code**
+
+- [ ] Frame type numbers: PS_Start 3, PS_Next 4, PV_Start 5, PV_Next 6, E_OPACK 8
+- [ ] Session AAD is the 4-byte header, and the nonce layout
+- [ ] HKDF salt and info strings for session keys (`ClientEncrypt-main` / `ServerEncrypt-main`)
+- [ ] Exact `_systemInfo`, `_sessionStart` and `_interest` payloads
+- [ ] HID and media-control code numbers
+- [ ] How to read power state
+- [ ] `Crypto.HMAC` accepts SHA-512 on the Core
+- [ ] UdpSocket can send to the mDNS multicast address and receive the replies
+- [ ] Which folder Lua can write files to on the Core
+- [ ] Licenses of plc, lua-bint and pyatv, and how to credit them
+
+## Sources
+
+- [pyatv documentation](https://postlund.github.io/pyatv/documentation/concepts/) and [supported features](https://postlund.github.io/pyatv/documentation/supported_features), the reference implementation for Companion
+- [Q-SYS Crypto library](https://help.qsys.com/Content/Control_Scripting/Using_Lua_in_Q-Sys/Crypto.htm) and [Q-SYS extensions to Lua](https://help.qsys.com/content/Control_Scripting/Using_Lua_in_Q-Sys/Q-SYS_Extensions_to_Lua.htm)
+- [q-sys-plugin-guide](https://github.com/q-sys-community/q-sys-plugin-guide)
+- [Achkayem Solutions Q-SYS AppleTV IP control](https://vault.achkayem-solutions.com/vault/drivers/q-sys) and [apple-tv-open-control v1.0.0](https://github.com/rob-paprocki/apple-tv-open-control/releases/tag/v1.0.0)
+- [RTI Apple TV IP Control driver](https://driverstore.rticontrol.com/driver/david-bowdler-apple-tv-control)
+- Standards for the test vectors: [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439) (ChaCha20-Poly1305), [RFC 7748](https://www.rfc-editor.org/rfc/rfc7748) (X25519), [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032) (Ed25519), [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869) (HKDF), [RFC 5054](https://www.rfc-editor.org/rfc/rfc5054) (SRP groups)
