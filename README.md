@@ -5,7 +5,11 @@ See the [build plan](docs/BUILD_PLAN.md) for scope, protocol notes, the crypto l
 
 ## Status
 
-Phases 1 (crypto) and 2 (codecs) are built and tested as plain Lua 5.3 modules. There is no `.qplug` yet: pairing, the session and the plugin UI come in phases 3–7 of the build plan.
+First loadable plugin: `dist/AppleTV-IP.qplug` (version 0.1.0). It finds an Apple TV on the network, pairs with the PIN shown on the TV, connects, shows status, and sends Up, Down, Left, Right, Select, Menu, Home and Play/Pause. Setup and pairing steps are in [docs/SETUP.md](docs/SETUP.md).
+
+Tested so far: every crypto primitive on a Core Nano (connect about 0.4 s, pairing about 12.5 s), the encrypted session against frames captured from an Apple TV 4K on tvOS 27.2.1, and the whole plugin end to end against a fake Apple TV built on pyatv's server-side code. Not yet tested on a real Core talking to a real Apple TV.
+
+Still to come: volume, app list and launch, hold-to-repeat, and the robustness work in phase 7 of the build plan.
 
 ## Development
 
@@ -16,6 +20,13 @@ lua5.3 tests/run.lua           # all tests
 lua5.3 tests/run.lua opack     # only files whose name contains "opack"
 SLOW=1 lua5.3 tests/run.lua    # include the slow X25519 iteration test
 lua5.3 tests/bench.lua         # time each primitive
+```
+
+Build the plugin and run the end-to-end test (needs LuaSocket, `apt install lua-socket`, and the Python packages below plus `dnslib`):
+
+```
+tools/build_qplug.sh           # writes dist/AppleTV-IP.qplug
+tools/e2e.sh                   # plugin vs. a fake Apple TV; set PYTHON to the venv's python
 ```
 
 The expected values in `tests/vectors/` come from pyatv's own Python libraries. To regenerate them (needs Python 3 and a virtualenv):
@@ -35,8 +46,10 @@ Source layout:
 | --- | --- |
 | `src/crypto/` | SHA-512/HMAC, HKDF, ChaCha20-Poly1305, X25519, Ed25519, big integers, SRP |
 | `src/codec/` | TLV8, OPACK, Companion frames |
+| `src/net/`, `src/companion/` | mDNS discovery, pairing, encrypted session, credentials |
+| `src/runtime/`, `src/plugin/` | Task worker, random bytes, plugin definition and controller |
 | `src/vendor/plc/` | Vendored Pure Lua Crypto files (MIT) |
-| `tests/` | Test runner, tests, generated vectors, benchmark |
+| `tests/` | Test runner, tests, generated vectors, benchmark, fake Q-SYS environment, end-to-end test |
 | `tools/` | Vector generator, bundler, Core check |
 | `dist/` | Built single-file scripts for the Core |
 

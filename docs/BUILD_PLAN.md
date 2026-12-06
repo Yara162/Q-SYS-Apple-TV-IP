@@ -260,6 +260,12 @@ Captured Dec 6, 2026 with pyatv 0.18.0 (with srptools 1.0.1; pyatv 0.18.0 breaks
 
 The raw log contains the user's Apple ID and account identifiers and is not stored in the repository.
 
+## Progress (Dec 6, 2026)
+
+- Phase 0: done (capture on tvOS 27.2.1; see above).
+- Phases 1–2: done, and running on a Core Nano within the execution cap.
+- Phases 3–6, first slice: `dist/AppleTV-IP.qplug` v0.1.0 discovers, pairs, connects and sends the d-pad, Select, Menu, Home and Play/Pause. It passes an end-to-end test against a fake Apple TV (`tools/e2e.sh`). Next: test on the Core Nano with the real Apple TV, then volume, the app list, hold-to-repeat and phase 7 robustness. Plan: `docs/superpowers/plans/2026-12-06-first-qplug.md`.
+
 ## Phase 1–2 results
 
 Built Dec 4–6, 2026, in pure Lua 5.3 with no Q-SYS calls. Run every test with `lua5.3 tests/run.lua` (set `SLOW=1` to add the 1,000-iteration X25519 check).
