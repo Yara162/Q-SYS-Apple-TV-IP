@@ -103,6 +103,8 @@ The built-in [Crypto library](https://help.qsys.com/Content/Control_Scripting/Us
 
 **Performance budget.** Time each primitive on a real Core and record it here. The numbers that matter: pairing under 30 seconds total, connect (verify) under 2 seconds, and a key press adding under 20 ms. Run `lua5.3 tests/bench.lua` on a PC; the Core column needs the same calls run from a script on the Core.
 
+These are the first-draft numbers, before the rewrite for the Core's instruction cap; the measured Core Nano figures are under "Core execution cap".
+
 | Operation | PC, Lua 5.3 (Xeon 2.1 GHz), ms | Core Nano, ms |
 | --- | ---: | ---: |
 | SHA-512, 1 KB | 0.26 | |
@@ -225,6 +227,21 @@ To fit the cap at a usable speed, the field arithmetic for X25519 and Ed25519 wa
 
 Connect therefore needs about 130 callbacks and pairing about 4,000. Because the timer round trip is so short, wall time is close to compute time.
 
+**Measured on a Core Nano** (Core check v3, Dec 6, 2026; all checks passed; wall time from the Core's log timestamps):
+
+| Job | Timer callbacks | Compute ms | Wall ms |
+| --- | ---: | ---: | ---: |
+| AEAD seal, 64 B (key press frame) | 1 | 0.4 | 1 |
+| AEAD seal / open, 3.5 KB (app list) | 4 / 4 | 7.6 / 8.8 | 9 / 10 |
+| X25519 public key | 12 | 30.5 | 33 |
+| X25519 shared secret | 12 | 31.0 | 33 |
+| Ed25519 sign | 55 | 155.5 | 169 |
+| Ed25519 verify | 53 | 154.4 | 170 |
+| SRP client setup | 676 | 1,910.9 | 2,235 |
+| SRP process | 3,341 | 8,458.4 | 9,673 |
+
+That puts connect (pair-verify: one X25519 key pair and shared secret, one Ed25519 sign and one verify) at about **0.4 s**, pairing at about **12.5 s**, and a key press at well under 1 ms of crypto. All three are inside the budget below.
+
 On the PC, the Core was about 6–7× slower per instruction for pure-Lua work than a 2.1 GHz Xeon. The native `Crypto.Digest` and `Crypto.HMAC` work with SHA-512 on the Core.
 
 ## Phase 0 capture (tvOS 27.2.1, Apple TV 4K A2737)
@@ -345,7 +362,7 @@ Waking from deep sleep is unreliable over IP. An existing [RTI Apple TV driver](
 - [x] OPACK back-reference numbering: the Apple TV's references resolve with pyatv's decoder rules (phase 0 capture)
 - [x] `Crypto.Digest` / `Crypto.HMAC` accept SHA-512 on the Core (Core Nano, Dec 6, 2026)
 - [x] `Timer.CallAfter(f, 0)` latency on the Core: about 10 µs per round trip (core probe 2)
-- [ ] Wall time for connect and pairing on the Core, run as tasks; `dist/core-check.lua` v3
+- [x] Wall time for connect and pairing on the Core, run as tasks: connect ~0.4 s, pairing ~12.5 s (Core check v3, Core Nano, Dec 6, 2026)
 - [ ] UdpSocket can send to the mDNS multicast address and receive the replies
 - [ ] Which folder Lua can write files to on the Core
 - [x] Licenses: plc MIT, TweetNaCl public domain, pyatv and srptools MIT (reference only). Credits in `NOTICE.md`. lua-bint is not used.
