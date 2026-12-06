@@ -14,7 +14,7 @@
 -- Copyright (c) 2026 YZ, SmartSpaces. MIT License: see LICENSE, or the plugin's About page.
 -- Includes Pure Lua Crypto by Phil Leblanc (MIT; licence text at the end of this file) and code
 -- after TweetNaCl and ref10 (public domain). Protocol details from pyatv (MIT).
--- Tested on a Core Nano with an Apple TV 4K (A2737) on tvOS 27.2.1.
+-- Tested on a Core Nano (10.5.2-2611.001) with an Apple TV 4K (A2737) on tvOS 27.2.1 (24K157).
 -- Source: https://github.com/Yara162/Q-SYS-Apple-TV-IP
 
 PluginInfo = {
