@@ -25,6 +25,8 @@ pip install cryptography "srptools<2" pyatv==0.18.0
 python3 tools/gen_vectors.py
 ```
 
+To check the code on a real Core, build `dist/core-check.lua` with `tools/build_core_check.sh` (it is also committed). Paste it into a Control Script component and run it: it checks each primitive against a known answer and prints a timing table to the debug output.
+
 Source layout:
 
 | Path | Holds |
@@ -33,6 +35,7 @@ Source layout:
 | `src/codec/` | TLV8, OPACK, Companion frames |
 | `src/vendor/plc/` | Vendored Pure Lua Crypto files (MIT) |
 | `tests/` | Test runner, tests, generated vectors, benchmark |
-| `tools/` | Vector generator |
+| `tools/` | Vector generator, bundler, Core check |
+| `dist/` | Built single-file scripts for the Core |
 
 Third-party credits are in [NOTICE.md](NOTICE.md).
