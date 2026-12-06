@@ -8,7 +8,8 @@ After pair-verify it answers the session startup requests the way an
 Apple TV on tvOS 27.2.1 did in the phase 0 capture, and prints one line per
 event to stdout:
 
-    PAIRED / VERIFIED / SESSION / HID <code> <state> / DROPPED / ERROR <text>
+    PAIRED / VERIFIED / SESSION / HID <code> <state> / LAUNCH <bundle id> /
+    MCC <command> / DROPPED / ERROR <text>
 
 A small DNS responder on UDP answers _companion-link._tcp.local queries.
 If a file named "drop-next" exists in the working directory when a
@@ -167,6 +168,20 @@ class FakeConnection(CompanionServerAuth, asyncio.Protocol):
         elif name == "_tiStart":
             self.reply(message, {})
             emit("SESSION")
+        elif name == "FetchLaunchableApplicationsEvent":
+            self.reply(message, {
+                "tv.twitch": "Twitch",
+                "com.plexapp.plex": "Plex",
+                "com.apple.TVWatchList": "TV",
+                "com.google.ios.youtube": "YouTube",
+                "com.apple.TVSettings": "Settings",
+            })
+        elif name == "_launchApp":
+            emit(f"LAUNCH {message['_c']['_bundleID']}")
+            self.reply(message, {})
+        elif name == "_mcc":
+            emit(f"MCC {message['_c']['_mcc']}")
+            self.reply(message, {})
         elif name == "_hidC":
             content = message["_c"]
             emit(f"HID {content['_hidC']} {content['_hBtS']}")

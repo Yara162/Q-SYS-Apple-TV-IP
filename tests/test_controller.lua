@@ -127,3 +127,19 @@ t.test("closing a socket never assigns nil to a Q-SYS callback", function()
   env.trigger("Pair") -- resets the connection, closing the socket
   t.ok(not logged(env, "CALLBACK ERROR"), table.concat(env.log, "\n"))
 end)
+
+t.test("app buttons, track and volume keys are ignored while not connected", function()
+  local env = fake.env({ net = "manual", properties = { ["Debug Output"] = "On", ["App Buttons"] = 3 } })
+  env.io = nil
+  env.Controls.DeviceName.String = "Living Room"
+  controller.start(env)
+  env.run(nil, 5)
+  env.trigger("App01Launch")
+  env.trigger("Next")
+  env.press("VolumeUp"); env.release("VolumeUp")
+  t.eq(#env.sockets, 0)
+  t.ok(logged(env, "app 1 ignored: not connected"))
+  t.ok(logged(env, "Next ignored: not connected"))
+  t.ok(logged(env, "VolumeUp ignored: not connected"))
+  t.eq(env.Controls.App01Select.Choices[1], "-")
+end)

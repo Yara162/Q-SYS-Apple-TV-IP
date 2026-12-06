@@ -3,7 +3,8 @@
 -- Apple TV Remote uses): PIN pairing from the plugin, then the remote's keys. Runs entirely on the
 -- Core; no bridge PC, IR emitter or extra hardware.
 --
--- PAGES: Control (status, discovery, pairing, remote keys), About.
+-- PAGES: Setup (status, discovery, pairing), Remote (keys, volume, track), Apps (App Buttons
+--   slots that open apps, pre-filled from the apps installed on the Apple TV), About.
 -- DISCOVERY: by Apple TV name over mDNS, or by IP address.
 -- PAIRING: press Pair, type the PIN shown on the TV. Credentials are kept in the plugin and in
 --   media/AppleTV-IP/ on the Core, so they survive a redeploy.
@@ -18,8 +19,8 @@
 
 PluginInfo = {
   Name = "Smart Spaces WI~Apple TV IP",
-  Version = "1.0.1",
-  BuildVersion = "1.0.1.0",
+  Version = "1.1.0",
+  BuildVersion = "1.1.0.0",
   -- No version in the Id: Designer matches placed instances to the installed plugin by Id, so a
   -- stable Id lets a new version update a design in place instead of needing a re-drag.
   Id = "smartspaces.appletv-ip",
@@ -40,7 +41,26 @@ local UI = {
   Text    = { 235, 235, 235 },
 }
 
-local PAGES = { "Control", "About" }
+local MAX_APPS = 10
+
+-- A property's value from Designer's props table, or a default.
+local function prop(props, name, default)
+  local p = props and props[name]
+  if p and p.Value ~= nil then return p.Value end
+  return default
+end
+
+local function app_count(props) return prop(props, "App Buttons", 8) end
+
+-- Slot control names, two-digit like the Hue plugin's so the pins sort.
+function AppKey(i, field) return string.format("App%02d%s", i, field) end
+
+function PageNames(props)
+  local pages = { "Setup", "Remote" }
+  if app_count(props) > 0 then pages[#pages + 1] = "Apps" end
+  pages[#pages + 1] = "About"
+  return pages
+end
 
 function GetColor(props)
   return { 40, 40, 40 }
@@ -52,6 +72,7 @@ end
 
 function GetProperties()
   return {
+    { Name = "App Buttons", Type = "integer", Min = 0, Max = MAX_APPS, Value = 8 },
     { Name = "Debug Output", Type = "enum", Choices = { "Off", "On" }, Value = "Off" },
   }
 end
@@ -62,11 +83,12 @@ end
 
 function GetPages(props)
   local pages = {}
-  for _, name in ipairs(PAGES) do pages[#pages + 1] = { name = name } end
+  for _, name in ipairs(PageNames(props)) do pages[#pages + 1] = { name = name } end
   return pages
 end
 
-local REMOTE_KEYS = { "Up", "Down", "Left", "Right", "Select", "Menu", "Home", "PlayPause" }
+local REMOTE_KEYS = { "Up", "Down", "Left", "Right", "Select", "Menu", "Home", "PlayPause", "VolumeUp", "VolumeDown" }
+local TRACK_KEYS = { "Previous", "Next" }
 
 function GetControls(props)
   local ctls = {
@@ -81,6 +103,18 @@ function GetControls(props)
   }
   for _, key in ipairs(REMOTE_KEYS) do
     ctls[#ctls + 1] = { Name = key, ControlType = "Button", ButtonType = "Momentary", PinStyle = "Input", UserPin = true, Count = 1 }
+  end
+  for _, key in ipairs(TRACK_KEYS) do
+    ctls[#ctls + 1] = { Name = key, ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
+  end
+  local n = app_count(props)
+  if n > 0 then
+    ctls[#ctls + 1] = { Name = "RefreshApps", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
+  end
+  for i = 1, n do
+    ctls[#ctls + 1] = { Name = AppKey(i, "Select"), ControlType = "Text", PinStyle = "Both", UserPin = true, Count = 1 }
+    ctls[#ctls + 1] = { Name = AppKey(i, "Launch"), ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
+    ctls[#ctls + 1] = { Name = AppKey(i, "Name"), ControlType = "Text", PinStyle = "Output", UserPin = true, Count = 1 }
   end
   return ctls
 end
@@ -118,11 +152,11 @@ local function button(layout, name, pretty, legend, x, y, w, h)
     Color = UI.Btn, FontSize = 11 }
 end
 
-local function controlLayout()
+local function setupLayout()
   local layout, graphics = {}, {}
   local w, pad = 400, 8
-  background(graphics, w, 430)
-  title(graphics, "APPLE TV", pad, w)
+  background(graphics, w, 180)
+  title(graphics, "APPLE TV SETUP", pad, w)
 
   label(graphics, "Status", pad, 34, 90)
   layout["Status"] = { PrettyName = "Status", Style = "Text", Position = { 105, 34 }, Size = { 240, 18 } }
@@ -139,16 +173,57 @@ local function controlLayout()
   button(layout, "Unpair", "Pairing~Unpair", "Unpair", 305, 112, 70, 22)
   label(graphics, "Credentials", pad, 144, 90)
   field(layout, "Credentials", "Pairing~Credentials", 105, 144, 270)
+  return layout, graphics
+end
 
-  local cx, cy, b = 170, 190, 60
+local function remoteLayout()
+  local layout, graphics = {}, {}
+  local w, pad = 400, 8
+  background(graphics, w, 400)
+  title(graphics, "APPLE TV REMOTE", pad, w)
+
+  local cx, cy, b = 170, 40, 60
   button(layout, "Up", "Remote~Up", "Up", cx, cy, b, 40)
   button(layout, "Left", "Remote~Left", "Left", cx - b - 5, cy + 45, b, 40)
   button(layout, "Select", "Remote~Select", "OK", cx, cy + 45, b, 40)
   button(layout, "Right", "Remote~Right", "Right", cx + b + 5, cy + 45, b, 40)
   button(layout, "Down", "Remote~Down", "Down", cx, cy + 90, b, 40)
-  button(layout, "Menu", "Remote~Menu", "Menu", 40, 360, 100, 40)
-  button(layout, "Home", "Remote~Home", "Home", 150, 360, 100, 40)
-  button(layout, "PlayPause", "Remote~Play/Pause", "Play/Pause", 260, 360, 100, 40)
+
+  button(layout, "Menu", "Remote~Menu", "Menu", 40, 195, 100, 40)
+  button(layout, "Home", "Remote~Home", "Home", 150, 195, 100, 40)
+  button(layout, "PlayPause", "Remote~Play/Pause", "Play/Pause", 260, 195, 100, 40)
+
+  button(layout, "Previous", "Remote~Previous", "Previous", 40, 250, 100, 40)
+  button(layout, "Next", "Remote~Next", "Next", 260, 250, 100, 40)
+
+  button(layout, "VolumeUp", "Remote~Volume Up", "Vol +", 150, 250, 100, 40)
+  button(layout, "VolumeDown", "Remote~Volume Down", "Vol -", 150, 295, 100, 40)
+  table.insert(graphics, {
+    Type = "Label", Text = "Volume works when the Apple TV controls the TV or receiver (HDMI-CEC or IR).",
+    Position = { pad, 350 }, Size = { w - 2 * pad, 32 }, Color = UI.Dim, FontSize = 9, HTextAlign = "Center",
+  })
+  return layout, graphics
+end
+
+local function appsLayout(props)
+  local layout, graphics = {}, {}
+  local w, pad, n = 470, 8, app_count(props)
+  local top, row = 62, 30
+  background(graphics, w, top + n * row + 12)
+  title(graphics, "APPLE TV APPS", pad, w)
+  button(layout, "RefreshApps", "Apps~Refresh Apps", "Refresh Apps", w - pad - 110, 30, 110, 22)
+  table.insert(graphics, { Type = "Label", Text = "App on the Apple TV", Position = { 36, 32 }, Size = { 180, 18 },
+    Color = UI.Dim, FontSize = 9, IsBold = true, HTextAlign = "Left" })
+  for i = 1, n do
+    local y = top + (i - 1) * row
+    table.insert(graphics, { Type = "Label", Text = string.format("%d", i), Position = { pad, y + 2 }, Size = { 22, 20 },
+      Color = UI.Dim, FontSize = 10, IsBold = true, HTextAlign = "Right" })
+    layout[AppKey(i, "Select")] = { PrettyName = string.format("Apps~App %02d~App", i), Style = "ComboBox",
+      Position = { 36, y }, Size = { 170, 22 }, FontSize = 10 }
+    button(layout, AppKey(i, "Launch"), string.format("Apps~App %02d~Open", i), "", 214, y, 120, 22)
+    layout[AppKey(i, "Name")] = { PrettyName = string.format("Apps~App %02d~Name", i), Style = "Text",
+      Position = { 342, y }, Size = { 120, 22 }, FontSize = 9 }
+  end
   return layout, graphics
 end
 
@@ -200,6 +275,9 @@ end
 
 function GetControlLayout(props)
   local page_index = props and props["page_index"] and props["page_index"].Value or 1
-  if PAGES[page_index] == "About" then return aboutLayout() end
-  return controlLayout()
+  local page = PageNames(props)[page_index]
+  if page == "About" then return aboutLayout() end
+  if page == "Remote" then return remoteLayout() end
+  if page == "Apps" then return appsLayout(props) end
+  return setupLayout()
 end

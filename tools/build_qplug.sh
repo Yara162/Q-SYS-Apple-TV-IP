@@ -29,6 +29,7 @@ lua5.3 tools/bundle.lua "$TMP" src/plugin/main.lua \
   companion.credentials=src/companion/credentials.lua \
   companion.pairing=src/companion/pairing.lua \
   companion.session=src/companion/session.lua \
+  plugin.apps=src/plugin/apps.lua \
   plugin.controller=src/plugin/controller.lua > /dev/null
 LOGO=$(base64 -w0 assets/smartspaces-logo-card.png)
 {

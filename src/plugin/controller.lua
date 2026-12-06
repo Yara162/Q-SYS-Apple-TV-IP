@@ -23,12 +23,19 @@ local pairing = require("companion.pairing")
 local session_mod = require("companion.session")
 local credentials = require("companion.credentials")
 local tlv8 = require("codec.tlv8")
+local apps_mod = require("plugin.apps")
 
 local M = {}
 
 M.STATUS = { OK = 0, COMPROMISED = 1, FAULT = 2, NOT_PRESENT = 3, MISSING = 4, INITIALIZING = 5 }
 
-M.HID = { Up = 1, Down = 2, Left = 3, Right = 4, Menu = 5, Select = 6, Home = 7, PlayPause = 14 }
+M.HID = { Up = 1, Down = 2, Left = 3, Right = 4, Menu = 5, Select = 6, Home = 7, PlayPause = 14,
+  VolumeUp = 8, VolumeDown = 9 }
+
+-- Media control (_mcc) commands for the track buttons.
+M.MCC = { Previous = 4, Next = 3 }
+
+local function app_key(i, field) return string.format("App%02d%s", i, field) end
 
 local BACKOFF = { 2, 4, 8, 30 }
 local DISCOVERY_TRIES = 4
@@ -75,17 +82,30 @@ function M.start(env)
 
   local function storage_path() return "media/AppleTV-IP/" .. storage_key() .. ".txt" end
 
-  local function load_file()
+  local function read_file(path)
     if not env.io then return nil end
     local ok, result = pcall(function()
-      local f = env.io.open(storage_path(), "r")
+      local f = env.io.open(path, "r")
       if not f then return nil end
       local s = f:read("a")
       f:close()
       return s
     end)
     if ok then return result end
-    log("credential file read failed: " .. tostring(result))
+    log("file read failed (" .. path .. "): " .. tostring(result))
+  end
+
+  local function load_file() return read_file(storage_path()) end
+
+  local function write_file(path, text)
+    if not env.io then return end
+    local ok, err = pcall(function()
+      if env.dir and env.dir.create then pcall(env.dir.create, "media/AppleTV-IP") end
+      local f = assert(env.io.open(path, "w"))
+      f:write(text)
+      f:close()
+    end)
+    if not ok then log("file write failed (" .. path .. "): " .. tostring(err)) end
   end
 
   local function save(creds)
@@ -269,12 +289,51 @@ function M.start(env)
 
   ------------------------------------------------------------ session
 
+  ------------------------------------------------------------ apps
+
+  local prop = env.Properties and env.Properties["App Buttons"]
+  local app_count = tonumber(prop and prop.Value) or 0
+  local slots = apps_mod.new(app_count)
+
+  local function apps_path() return "media/AppleTV-IP/" .. storage_key() .. "-apps.txt" end
+
+  local function show_slots()
+    local choices = slots:choices()
+    for i = 1, app_count do
+      local slot = slots:slot(i)
+      local sel = C[app_key(i, "Select")]
+      sel.Choices = choices
+      sel.String = slot.id == "-" and "-" or (slot.label or "")
+      C[app_key(i, "Launch")].Legend = slot.name
+      C[app_key(i, "Name")].String = slot.name
+    end
+  end
+
+  local function fetch_apps()
+    if app_count == 0 then return end
+    if self.state ~= "ready" or not session then return log("app list: not connected") end
+    session:request("FetchLaunchableApplicationsEvent", opack.dict(), function(msg, err)
+      if not msg then return log("app list failed: " .. tostring(err)) end
+      local list = {}
+      if type(msg._c) == "table" then
+        for id, name in opack.pairs(msg._c) do
+          if type(id) == "string" and type(name) == "string" then list[#list + 1] = { id, name } end
+        end
+      end
+      log(string.format("app list: %d apps", #list))
+      slots:set_list(list)
+      if slots:prefill() then write_file(apps_path(), slots:save()) end
+      show_slots()
+    end)
+  end
+
   local function session_ready()
     self.state = "ready"
     self.attempt = 0
     status(S.OK, "Connected")
     C.Connected.Boolean = true
     C.Connected.Value = 1
+    fetch_apps()
   end
 
   -- Run the startup requests one after another, as pyatv does.
@@ -497,6 +556,44 @@ function M.start(env)
       session:hid(code, ctl.Boolean)
     end
   end
+
+  for name, code in pairs(M.MCC) do
+    C[name].EventHandler = function()
+      if self.state ~= "ready" or not session then
+        return log(name .. " ignored: not connected")
+      end
+      local c = opack.dict()
+      c._mcc = code
+      session:request("_mcc", c, function(_, err)
+        if err then log(name .. " failed: " .. err) end
+      end)
+    end
+  end
+
+  slots:load(read_file(apps_path()))
+  show_slots()
+  for i = 1, app_count do
+    C[app_key(i, "Select")].EventHandler = function(ctl)
+      if slots:select(i, ctl.String) then write_file(apps_path(), slots:save()) end
+      show_slots() -- also puts back a choice that is not an installed app
+    end
+    C[app_key(i, "Launch")].EventHandler = function()
+      local slot = slots:slot(i)
+      if self.state ~= "ready" or not session then
+        return log(string.format("app %d ignored: not connected", i))
+      end
+      if not slot.installed then
+        return log(string.format("app %d: no installed app in this slot (%s)", i, tostring(slot.id)))
+      end
+      local c = opack.dict()
+      c._bundleID = slot.id
+      log("opening " .. slot.name)
+      session:request("_launchApp", c, function(_, err)
+        if err then log("opening " .. slot.name .. " failed: " .. err) end
+      end)
+    end
+  end
+  if app_count > 0 then C.RefreshApps.EventHandler = function() fetch_apps() end end
 
   C.Pair.EventHandler = function() start_pairing() end
   C.PIN.EventHandler = function()

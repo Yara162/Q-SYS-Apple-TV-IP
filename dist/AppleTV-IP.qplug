@@ -3,7 +3,8 @@
 -- Apple TV Remote uses): PIN pairing from the plugin, then the remote's keys. Runs entirely on the
 -- Core; no bridge PC, IR emitter or extra hardware.
 --
--- PAGES: Control (status, discovery, pairing, remote keys), About.
+-- PAGES: Setup (status, discovery, pairing), Remote (keys, volume, track), Apps (App Buttons
+--   slots that open apps, pre-filled from the apps installed on the Apple TV), About.
 -- DISCOVERY: by Apple TV name over mDNS, or by IP address.
 -- PAIRING: press Pair, type the PIN shown on the TV. Credentials are kept in the plugin and in
 --   media/AppleTV-IP/ on the Core, so they survive a redeploy.
@@ -18,8 +19,8 @@
 
 PluginInfo = {
   Name = "Smart Spaces WI~Apple TV IP",
-  Version = "1.0.1",
-  BuildVersion = "1.0.1.0",
+  Version = "1.1.0",
+  BuildVersion = "1.1.0.0",
   -- No version in the Id: Designer matches placed instances to the installed plugin by Id, so a
   -- stable Id lets a new version update a design in place instead of needing a re-drag.
   Id = "smartspaces.appletv-ip",
@@ -40,7 +41,26 @@ local UI = {
   Text    = { 235, 235, 235 },
 }
 
-local PAGES = { "Control", "About" }
+local MAX_APPS = 10
+
+-- A property's value from Designer's props table, or a default.
+local function prop(props, name, default)
+  local p = props and props[name]
+  if p and p.Value ~= nil then return p.Value end
+  return default
+end
+
+local function app_count(props) return prop(props, "App Buttons", 8) end
+
+-- Slot control names, two-digit like the Hue plugin's so the pins sort.
+function AppKey(i, field) return string.format("App%02d%s", i, field) end
+
+function PageNames(props)
+  local pages = { "Setup", "Remote" }
+  if app_count(props) > 0 then pages[#pages + 1] = "Apps" end
+  pages[#pages + 1] = "About"
+  return pages
+end
 
 function GetColor(props)
   return { 40, 40, 40 }
@@ -52,6 +72,7 @@ end
 
 function GetProperties()
   return {
+    { Name = "App Buttons", Type = "integer", Min = 0, Max = MAX_APPS, Value = 8 },
     { Name = "Debug Output", Type = "enum", Choices = { "Off", "On" }, Value = "Off" },
   }
 end
@@ -62,11 +83,12 @@ end
 
 function GetPages(props)
   local pages = {}
-  for _, name in ipairs(PAGES) do pages[#pages + 1] = { name = name } end
+  for _, name in ipairs(PageNames(props)) do pages[#pages + 1] = { name = name } end
   return pages
 end
 
-local REMOTE_KEYS = { "Up", "Down", "Left", "Right", "Select", "Menu", "Home", "PlayPause" }
+local REMOTE_KEYS = { "Up", "Down", "Left", "Right", "Select", "Menu", "Home", "PlayPause", "VolumeUp", "VolumeDown" }
+local TRACK_KEYS = { "Previous", "Next" }
 
 function GetControls(props)
   local ctls = {
@@ -81,6 +103,18 @@ function GetControls(props)
   }
   for _, key in ipairs(REMOTE_KEYS) do
     ctls[#ctls + 1] = { Name = key, ControlType = "Button", ButtonType = "Momentary", PinStyle = "Input", UserPin = true, Count = 1 }
+  end
+  for _, key in ipairs(TRACK_KEYS) do
+    ctls[#ctls + 1] = { Name = key, ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
+  end
+  local n = app_count(props)
+  if n > 0 then
+    ctls[#ctls + 1] = { Name = "RefreshApps", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
+  end
+  for i = 1, n do
+    ctls[#ctls + 1] = { Name = AppKey(i, "Select"), ControlType = "Text", PinStyle = "Both", UserPin = true, Count = 1 }
+    ctls[#ctls + 1] = { Name = AppKey(i, "Launch"), ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
+    ctls[#ctls + 1] = { Name = AppKey(i, "Name"), ControlType = "Text", PinStyle = "Output", UserPin = true, Count = 1 }
   end
   return ctls
 end
@@ -118,11 +152,11 @@ local function button(layout, name, pretty, legend, x, y, w, h)
     Color = UI.Btn, FontSize = 11 }
 end
 
-local function controlLayout()
+local function setupLayout()
   local layout, graphics = {}, {}
   local w, pad = 400, 8
-  background(graphics, w, 430)
-  title(graphics, "APPLE TV", pad, w)
+  background(graphics, w, 180)
+  title(graphics, "APPLE TV SETUP", pad, w)
 
   label(graphics, "Status", pad, 34, 90)
   layout["Status"] = { PrettyName = "Status", Style = "Text", Position = { 105, 34 }, Size = { 240, 18 } }
@@ -139,16 +173,57 @@ local function controlLayout()
   button(layout, "Unpair", "Pairing~Unpair", "Unpair", 305, 112, 70, 22)
   label(graphics, "Credentials", pad, 144, 90)
   field(layout, "Credentials", "Pairing~Credentials", 105, 144, 270)
+  return layout, graphics
+end
 
-  local cx, cy, b = 170, 190, 60
+local function remoteLayout()
+  local layout, graphics = {}, {}
+  local w, pad = 400, 8
+  background(graphics, w, 400)
+  title(graphics, "APPLE TV REMOTE", pad, w)
+
+  local cx, cy, b = 170, 40, 60
   button(layout, "Up", "Remote~Up", "Up", cx, cy, b, 40)
   button(layout, "Left", "Remote~Left", "Left", cx - b - 5, cy + 45, b, 40)
   button(layout, "Select", "Remote~Select", "OK", cx, cy + 45, b, 40)
   button(layout, "Right", "Remote~Right", "Right", cx + b + 5, cy + 45, b, 40)
   button(layout, "Down", "Remote~Down", "Down", cx, cy + 90, b, 40)
-  button(layout, "Menu", "Remote~Menu", "Menu", 40, 360, 100, 40)
-  button(layout, "Home", "Remote~Home", "Home", 150, 360, 100, 40)
-  button(layout, "PlayPause", "Remote~Play/Pause", "Play/Pause", 260, 360, 100, 40)
+
+  button(layout, "Menu", "Remote~Menu", "Menu", 40, 195, 100, 40)
+  button(layout, "Home", "Remote~Home", "Home", 150, 195, 100, 40)
+  button(layout, "PlayPause", "Remote~Play/Pause", "Play/Pause", 260, 195, 100, 40)
+
+  button(layout, "Previous", "Remote~Previous", "Previous", 40, 250, 100, 40)
+  button(layout, "Next", "Remote~Next", "Next", 260, 250, 100, 40)
+
+  button(layout, "VolumeUp", "Remote~Volume Up", "Vol +", 150, 250, 100, 40)
+  button(layout, "VolumeDown", "Remote~Volume Down", "Vol -", 150, 295, 100, 40)
+  table.insert(graphics, {
+    Type = "Label", Text = "Volume works when the Apple TV controls the TV or receiver (HDMI-CEC or IR).",
+    Position = { pad, 350 }, Size = { w - 2 * pad, 32 }, Color = UI.Dim, FontSize = 9, HTextAlign = "Center",
+  })
+  return layout, graphics
+end
+
+local function appsLayout(props)
+  local layout, graphics = {}, {}
+  local w, pad, n = 470, 8, app_count(props)
+  local top, row = 62, 30
+  background(graphics, w, top + n * row + 12)
+  title(graphics, "APPLE TV APPS", pad, w)
+  button(layout, "RefreshApps", "Apps~Refresh Apps", "Refresh Apps", w - pad - 110, 30, 110, 22)
+  table.insert(graphics, { Type = "Label", Text = "App on the Apple TV", Position = { 36, 32 }, Size = { 180, 18 },
+    Color = UI.Dim, FontSize = 9, IsBold = true, HTextAlign = "Left" })
+  for i = 1, n do
+    local y = top + (i - 1) * row
+    table.insert(graphics, { Type = "Label", Text = string.format("%d", i), Position = { pad, y + 2 }, Size = { 22, 20 },
+      Color = UI.Dim, FontSize = 10, IsBold = true, HTextAlign = "Right" })
+    layout[AppKey(i, "Select")] = { PrettyName = string.format("Apps~App %02d~App", i), Style = "ComboBox",
+      Position = { 36, y }, Size = { 170, 22 }, FontSize = 10 }
+    button(layout, AppKey(i, "Launch"), string.format("Apps~App %02d~Open", i), "", 214, y, 120, 22)
+    layout[AppKey(i, "Name")] = { PrettyName = string.format("Apps~App %02d~Name", i), Style = "Text",
+      Position = { 342, y }, Size = { 120, 22 }, FontSize = 9 }
+  end
   return layout, graphics
 end
 
@@ -200,8 +275,11 @@ end
 
 function GetControlLayout(props)
   local page_index = props and props["page_index"] and props["page_index"].Value or 1
-  if PAGES[page_index] == "About" then return aboutLayout() end
-  return controlLayout()
+  local page = PageNames(props)[page_index]
+  if page == "About" then return aboutLayout() end
+  if page == "Remote" then return remoteLayout() end
+  if page == "Apps" then return appsLayout(props) end
+  return setupLayout()
 end
 
 if Controls then
@@ -3819,6 +3897,151 @@ return M
 
 end
 
+__modules["plugin.apps"] = function(require) -- src/plugin/apps.lua
+-- App button slots: which installed app each slot opens, the dropdown
+-- choices, pre-filling empty slots, and the saved form. No Q-SYS calls.
+--
+--   local a = apps.new(count)
+--   a:set_list({ {bundle_id, name}, ... })   apps in the Apple TV's order
+--   a:prefill() -> changed     fill slots nobody chose (never a saved choice,
+--                              never "-"), priority apps first
+--   a:choices() -> { "-", label, ... }       labels sorted; a name that two
+--                              apps share becomes "Name (bundle id)"
+--   a:select(slot, label) -> changed         "-" blanks the slot
+--   a:slot(i) -> { id, name, installed }     id nil (never chosen) or "-"
+--                                            (blank) or a bundle id
+--   a:save() -> text, a:load(text)           lines "NN=<bundle id or ->" with
+--                                            "\t<name>" after a known id, so
+--                                            names show before the list comes
+
+local M = {}
+
+M.PRIORITY = {
+  "com.apple.TVWatchList",   -- TV
+  "com.google.ios.youtube",  -- YouTube
+  "com.netflix.Netflix",     -- Netflix
+  "com.plexapp.plex",        -- Plex
+  "com.disney.disneyplus",   -- Disney+
+  "com.amazon.aiv.AIVApp",   -- Prime Video
+  "com.wbd.stream",          -- HBO Max
+  "com.hulu.plus",           -- Hulu
+  "com.cbsvideo.app",        -- Paramount+
+  "com.peacocktv.peacock",   -- Peacock
+  "com.apple.TVMusic",       -- Music
+  "com.spotify.client",      -- Spotify
+}
+
+local Apps = {}
+Apps.__index = Apps
+
+function M.new(count)
+  return setmetatable({ count = count, ids = {}, list = nil, names = {}, labels = {}, by_label = {},
+    saved_names = {} }, Apps)
+end
+
+function Apps:set_list(list)
+  self.list = list
+  self.names, self.labels, self.by_label = {}, {}, {}
+  local seen = {}
+  for _, app in ipairs(list) do
+    self.names[app[1]] = app[2]
+    seen[app[2]] = (seen[app[2]] or 0) + 1
+  end
+  for _, app in ipairs(list) do
+    local label = seen[app[2]] > 1 and (app[2] .. " (" .. app[1] .. ")") or app[2]
+    self.labels[app[1]] = label
+    self.by_label[label] = app[1]
+  end
+end
+
+function Apps:choices()
+  local out = {}
+  for label in pairs(self.by_label) do out[#out + 1] = label end
+  table.sort(out, function(x, y)
+    local lx, ly = x:lower(), y:lower()
+    if lx ~= ly then return lx < ly end
+    return x < y
+  end)
+  table.insert(out, 1, "-")
+  return out
+end
+
+function Apps:prefill()
+  if not self.list then return false end
+  local used = {}
+  for i = 1, self.count do
+    if self.ids[i] then used[self.ids[i]] = true end
+  end
+  local candidates = {}
+  for _, id in ipairs(M.PRIORITY) do
+    if self.names[id] and not used[id] then candidates[#candidates + 1] = id; used[id] = true end
+  end
+  for _, app in ipairs(self.list) do
+    if not used[app[1]] then candidates[#candidates + 1] = app[1]; used[app[1]] = true end
+  end
+  local changed, k = false, 1
+  for i = 1, self.count do
+    if self.ids[i] == nil and candidates[k] then
+      self.ids[i] = candidates[k]
+      k = k + 1
+      changed = true
+    end
+  end
+  return changed
+end
+
+function Apps:select(slot, label)
+  if slot < 1 or slot > self.count then return false end
+  local id
+  if label == "-" or label == "" then
+    id = "-"
+  else
+    id = self.by_label[label]
+    if not id then return false end
+  end
+  if self.ids[slot] == id then return false end
+  self.ids[slot] = id
+  return true
+end
+
+function Apps:slot(i)
+  if i < 1 or i > self.count then return nil end
+  local id = self.ids[i]
+  if id == nil or id == "-" then return { id = id, name = "", installed = false } end
+  local name = self.names[id] or self.saved_names[id]
+  -- Until the Apple TV's list arrives, a saved app counts as installed.
+  local installed = self.list == nil or self.names[id] ~= nil
+  return { id = id, name = name or id, label = self.labels[id] or name or id, installed = installed }
+end
+
+function Apps:save()
+  local lines = {}
+  for i = 1, self.count do
+    local id = self.ids[i]
+    if id then
+      local name = id ~= "-" and (self.names[id] or self.saved_names[id])
+      lines[#lines + 1] = string.format("%02d=%s%s\n", i, id, name and ("\t" .. name) or "")
+    end
+  end
+  return table.concat(lines)
+end
+
+function Apps:load(text)
+  for slot, rest in (text or ""):gmatch("(%d+)=([^\r\n]+)") do
+    slot = tonumber(slot)
+    local id, name = rest:match("^([^\t]+)\t(.+)$")
+    id = id or rest
+    if slot >= 1 and slot <= self.count and id ~= "" then
+      self.ids[slot] = id
+      if name then self.saved_names[id] = name end
+    end
+  end
+end
+
+return M
+
+end
+
 __modules["plugin.controller"] = function(require) -- src/plugin/controller.lua
 -- Runtime controller for the Apple TV IP plugin: wires discovery, pairing,
 -- pair-verify and the encrypted session to Q-SYS sockets, timers and the
@@ -3845,12 +4068,19 @@ local pairing = require("companion.pairing")
 local session_mod = require("companion.session")
 local credentials = require("companion.credentials")
 local tlv8 = require("codec.tlv8")
+local apps_mod = require("plugin.apps")
 
 local M = {}
 
 M.STATUS = { OK = 0, COMPROMISED = 1, FAULT = 2, NOT_PRESENT = 3, MISSING = 4, INITIALIZING = 5 }
 
-M.HID = { Up = 1, Down = 2, Left = 3, Right = 4, Menu = 5, Select = 6, Home = 7, PlayPause = 14 }
+M.HID = { Up = 1, Down = 2, Left = 3, Right = 4, Menu = 5, Select = 6, Home = 7, PlayPause = 14,
+  VolumeUp = 8, VolumeDown = 9 }
+
+-- Media control (_mcc) commands for the track buttons.
+M.MCC = { Previous = 4, Next = 3 }
+
+local function app_key(i, field) return string.format("App%02d%s", i, field) end
 
 local BACKOFF = { 2, 4, 8, 30 }
 local DISCOVERY_TRIES = 4
@@ -3897,17 +4127,30 @@ function M.start(env)
 
   local function storage_path() return "media/AppleTV-IP/" .. storage_key() .. ".txt" end
 
-  local function load_file()
+  local function read_file(path)
     if not env.io then return nil end
     local ok, result = pcall(function()
-      local f = env.io.open(storage_path(), "r")
+      local f = env.io.open(path, "r")
       if not f then return nil end
       local s = f:read("a")
       f:close()
       return s
     end)
     if ok then return result end
-    log("credential file read failed: " .. tostring(result))
+    log("file read failed (" .. path .. "): " .. tostring(result))
+  end
+
+  local function load_file() return read_file(storage_path()) end
+
+  local function write_file(path, text)
+    if not env.io then return end
+    local ok, err = pcall(function()
+      if env.dir and env.dir.create then pcall(env.dir.create, "media/AppleTV-IP") end
+      local f = assert(env.io.open(path, "w"))
+      f:write(text)
+      f:close()
+    end)
+    if not ok then log("file write failed (" .. path .. "): " .. tostring(err)) end
   end
 
   local function save(creds)
@@ -4091,12 +4334,51 @@ function M.start(env)
 
   ------------------------------------------------------------ session
 
+  ------------------------------------------------------------ apps
+
+  local prop = env.Properties and env.Properties["App Buttons"]
+  local app_count = tonumber(prop and prop.Value) or 0
+  local slots = apps_mod.new(app_count)
+
+  local function apps_path() return "media/AppleTV-IP/" .. storage_key() .. "-apps.txt" end
+
+  local function show_slots()
+    local choices = slots:choices()
+    for i = 1, app_count do
+      local slot = slots:slot(i)
+      local sel = C[app_key(i, "Select")]
+      sel.Choices = choices
+      sel.String = slot.id == "-" and "-" or (slot.label or "")
+      C[app_key(i, "Launch")].Legend = slot.name
+      C[app_key(i, "Name")].String = slot.name
+    end
+  end
+
+  local function fetch_apps()
+    if app_count == 0 then return end
+    if self.state ~= "ready" or not session then return log("app list: not connected") end
+    session:request("FetchLaunchableApplicationsEvent", opack.dict(), function(msg, err)
+      if not msg then return log("app list failed: " .. tostring(err)) end
+      local list = {}
+      if type(msg._c) == "table" then
+        for id, name in opack.pairs(msg._c) do
+          if type(id) == "string" and type(name) == "string" then list[#list + 1] = { id, name } end
+        end
+      end
+      log(string.format("app list: %d apps", #list))
+      slots:set_list(list)
+      if slots:prefill() then write_file(apps_path(), slots:save()) end
+      show_slots()
+    end)
+  end
+
   local function session_ready()
     self.state = "ready"
     self.attempt = 0
     status(S.OK, "Connected")
     C.Connected.Boolean = true
     C.Connected.Value = 1
+    fetch_apps()
   end
 
   -- Run the startup requests one after another, as pyatv does.
@@ -4319,6 +4601,44 @@ function M.start(env)
       session:hid(code, ctl.Boolean)
     end
   end
+
+  for name, code in pairs(M.MCC) do
+    C[name].EventHandler = function()
+      if self.state ~= "ready" or not session then
+        return log(name .. " ignored: not connected")
+      end
+      local c = opack.dict()
+      c._mcc = code
+      session:request("_mcc", c, function(_, err)
+        if err then log(name .. " failed: " .. err) end
+      end)
+    end
+  end
+
+  slots:load(read_file(apps_path()))
+  show_slots()
+  for i = 1, app_count do
+    C[app_key(i, "Select")].EventHandler = function(ctl)
+      if slots:select(i, ctl.String) then write_file(apps_path(), slots:save()) end
+      show_slots() -- also puts back a choice that is not an installed app
+    end
+    C[app_key(i, "Launch")].EventHandler = function()
+      local slot = slots:slot(i)
+      if self.state ~= "ready" or not session then
+        return log(string.format("app %d ignored: not connected", i))
+      end
+      if not slot.installed then
+        return log(string.format("app %d: no installed app in this slot (%s)", i, tostring(slot.id)))
+      end
+      local c = opack.dict()
+      c._bundleID = slot.id
+      log("opening " .. slot.name)
+      session:request("_launchApp", c, function(_, err)
+        if err then log("opening " .. slot.name .. " failed: " .. err) end
+      end)
+    end
+  end
+  if app_count > 0 then C.RefreshApps.EventHandler = function() fetch_apps() end end
 
   C.Pair.EventHandler = function() start_pairing() end
   C.PIN.EventHandler = function()

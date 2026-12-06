@@ -28,7 +28,7 @@ end
 
 -- Load the built plugin into a fresh fake environment.
 local function load_plugin(controls)
-  local env = fake.env({ net = "real", properties = { ["Debug Output"] = "On" },
+  local env = fake.env({ net = "real", properties = { ["Debug Output"] = "On", ["App Buttons"] = 3 },
     echo = os.getenv("E2E_VERBOSE") == "1" })
   env.Controls.DeviceName.String = "Fake ATV"
   env.Controls.IPAddress.String = "127.0.0.1"
@@ -76,6 +76,24 @@ local ev = fake_events()
 check("fake Apple TV received Up press/release and Select press/release",
   ev:find("HID 1 1") and ev:find("HID 1 2") and ev:find("HID 6 1") and ev:find("HID 6 2"), ev)
 check("fake verified our pairing and session signatures", ev:find("PAIRED") and ev:find("VERIFIED") and not ev:find("ERROR"), ev)
+
+local C = env.Controls
+check("app slots pre-filled TV, YouTube, Plex",
+  env.run(function() return C.App03Name.String ~= "" end, 10)
+    and C.App01Name.String == "TV" and C.App02Name.String == "YouTube" and C.App03Name.String == "Plex",
+  C.App01Name.String .. "," .. C.App02Name.String .. "," .. C.App03Name.String)
+check("launch button legend is the app name", C.App01Launch.Legend == "TV")
+check("dropdown lists '-' and the apps", C.App01Select.Choices[1] == "-" and #C.App01Select.Choices == 6)
+env.trigger("App01Launch")
+env.trigger("Next")
+env.press("VolumeUp"); env.release("VolumeUp")
+env.run(function() return fake_events():find("HID 8 2") ~= nil end, 10)
+ev = fake_events()
+check("App 1 opens TV", ev:find("LAUNCH com.apple.TVWatchList") ~= nil, ev)
+check("Next sends media control 3", ev:find("MCC 3") ~= nil)
+check("Volume Up sends HID 8", ev:find("HID 8 1") ~= nil and ev:find("HID 8 2") ~= nil)
+env.set("App03Select", "Settings")
+check("choosing an app in the dropdown updates the slot", C.App03Name.String == "Settings")
 finish(env)
 
 -------------------------------------------------------------- scenario 2
@@ -83,6 +101,8 @@ say("Scenario 2: restart with saved credentials (from the file) and connect with
 env = load_plugin() -- Credentials control empty: must come from media/AppleTV-IP/
 check("connects from the credential file", wait_status(env, "Connected", 30), status(env))
 check("credentials restored into the control", env.Controls.Credentials.String == creds)
+check("app choices restored from the file, with names, before connecting",
+  env.Controls.App03Name.String == "Settings" and env.Controls.App01Launch.Legend == "TV", env.Controls.App03Name.String)
 finish(env)
 
 -------------------------------------------------------------- scenario 3

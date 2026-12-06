@@ -10,7 +10,9 @@
 --   a:select(slot, label) -> changed         "-" blanks the slot
 --   a:slot(i) -> { id, name, installed }     id nil (never chosen) or "-"
 --                                            (blank) or a bundle id
---   a:save() -> text, a:load(text)           lines "NN=<bundle id or ->"
+--   a:save() -> text, a:load(text)           lines "NN=<bundle id or ->" with
+--                                            "\t<name>" after a known id, so
+--                                            names show before the list comes
 
 local M = {}
 
@@ -33,7 +35,8 @@ local Apps = {}
 Apps.__index = Apps
 
 function M.new(count)
-  return setmetatable({ count = count, ids = {}, list = nil, names = {}, labels = {}, by_label = {} }, Apps)
+  return setmetatable({ count = count, ids = {}, list = nil, names = {}, labels = {}, by_label = {},
+    saved_names = {} }, Apps)
 end
 
 function Apps:set_list(list)
@@ -105,22 +108,33 @@ function Apps:slot(i)
   if i < 1 or i > self.count then return nil end
   local id = self.ids[i]
   if id == nil or id == "-" then return { id = id, name = "", installed = false } end
-  local name = self.names[id]
-  return { id = id, name = name or id, label = self.labels[id] or id, installed = name ~= nil }
+  local name = self.names[id] or self.saved_names[id]
+  -- Until the Apple TV's list arrives, a saved app counts as installed.
+  local installed = self.list == nil or self.names[id] ~= nil
+  return { id = id, name = name or id, label = self.labels[id] or name or id, installed = installed }
 end
 
 function Apps:save()
   local lines = {}
   for i = 1, self.count do
-    if self.ids[i] then lines[#lines + 1] = string.format("%02d=%s\n", i, self.ids[i]) end
+    local id = self.ids[i]
+    if id then
+      local name = id ~= "-" and (self.names[id] or self.saved_names[id])
+      lines[#lines + 1] = string.format("%02d=%s%s\n", i, id, name and ("\t" .. name) or "")
+    end
   end
   return table.concat(lines)
 end
 
 function Apps:load(text)
-  for slot, id in (text or ""):gmatch("(%d+)=([^\r\n]+)") do
+  for slot, rest in (text or ""):gmatch("(%d+)=([^\r\n]+)") do
     slot = tonumber(slot)
-    if slot >= 1 and slot <= self.count and id ~= "" then self.ids[slot] = id end
+    local id, name = rest:match("^([^\t]+)\t(.+)$")
+    id = id or rest
+    if slot >= 1 and slot <= self.count and id ~= "" then
+      self.ids[slot] = id
+      if name then self.saved_names[id] = name end
+    end
   end
 end
 

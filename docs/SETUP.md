@@ -36,6 +36,21 @@ If you already paired a computer with pyatv (`atvremote --protocol companion pai
 
 The credentials are saved in the plugin and in `media/AppleTV-IP/` on the Core. After you redeploy the design from Designer, the plugin reads them back from that folder. **Unpair** forgets them; the Apple TV also lists the pairing under Settings > Remotes and Devices, where it can be removed.
 
+## Pages
+
+- **Setup:** Status, Device name, IP address, Pair, PIN, Unpair, Credentials.
+- **Remote:** d-pad and OK, Menu, Home, Play/Pause, Previous, Next, Volume + and −. Holding a key works like the Apple TV remote. Volume works only when the Apple TV controls the TV's or receiver's volume (Settings > Remotes and Devices > Volume Control, over HDMI-CEC or IR).
+- **Apps:** one row per app button. The **App Buttons** property (0–10, default 8) sets how many; 0 removes the page.
+- **About:** version, licence and credits.
+
+## App buttons
+
+- When the plugin connects, it reads the list of apps installed on the Apple TV. Each row's dropdown lists them; the button next to it opens the chosen app, and its legend shows the app's name. The **Name** output carries the same name for a UCI.
+- Rows nobody has set are pre-filled from the installed apps: TV, YouTube, Netflix, Plex, Disney+, Prime Video, HBO Max, Hulu, Paramount+, Peacock, Music and Spotify first (where installed), then the rest in the Apple TV's order.
+- Choose **-** to keep a row empty; pre-filling leaves it empty.
+- The choices are saved in `media/AppleTV-IP/` next to the credentials, so they survive a redeploy. **Refresh Apps** reads the list again after installing or removing apps.
+- The Apple TV's protocol gives names only, no icons; put icons on the UCI buttons as you like.
+
 ## Status
 
 | Status | Meaning |

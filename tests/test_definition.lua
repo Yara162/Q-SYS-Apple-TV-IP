@@ -6,19 +6,56 @@ local function load_definition()
   dofile("src/plugin/definition.lua")
 end
 
+local function props(apps, page)
+  return { ["App Buttons"] = { Value = apps }, page_index = page and { Value = page } or nil }
+end
+
 t.test("every control has exactly one place across the pages", function()
   load_definition()
   local placed = {}
-  for i, page in ipairs(GetPages({})) do
-    local layout, graphics = GetControlLayout({ page_index = { Value = i } })
+  for i, page in ipairs(GetPages(props(8))) do
+    local layout, graphics = GetControlLayout(props(8, i))
     t.ok(#graphics > 0, "page " .. page.name .. " has graphics")
     for name in pairs(layout) do
       t.ok(not placed[name], name .. " placed twice")
       placed[name] = page.name
     end
   end
-  for _, ctl in ipairs(GetControls({})) do
+  for _, ctl in ipairs(GetControls(props(8))) do
     t.ok(placed[ctl.Name], "no place for " .. ctl.Name)
+  end
+end)
+
+t.test("pages are Setup, Remote, Apps, About; no Apps page with 0 app buttons", function()
+  load_definition()
+  local function names(n)
+    local out = {}
+    for _, p in ipairs(GetPages(props(n))) do out[#out + 1] = p.name end
+    return table.concat(out, ",")
+  end
+  t.eq(names(8), "Setup,Remote,Apps,About")
+  t.eq(names(0), "Setup,Remote,About")
+end)
+
+t.test("App Buttons decides how many slots exist", function()
+  load_definition()
+  local function has(n, name)
+    for _, c in ipairs(GetControls(props(n))) do if c.Name == name then return true end end
+    return false
+  end
+  t.ok(has(10, "App10Launch") and has(10, "App10Select") and has(10, "App10Name"))
+  t.ok(has(3, "App03Launch") and not has(3, "App04Launch"))
+  t.ok(not has(0, "RefreshApps") and not has(0, "App01Launch"))
+  t.ok(has(0, "VolumeUp") and has(0, "Next"))
+end)
+
+t.test("existing v1.0 control names are kept", function()
+  load_definition()
+  local names = {}
+  for _, c in ipairs(GetControls(props(8))) do names[c.Name] = true end
+  for _, n in ipairs({ "Status", "Connected", "DeviceName", "IPAddress", "Pair", "PIN", "Unpair", "Credentials",
+    "Up", "Down", "Left", "Right", "Select", "Menu", "Home", "PlayPause" }) do
+    t.ok(names[n], n)
   end
 end)
 
@@ -31,9 +68,9 @@ end)
 
 t.test("the About page is last and shows the version", function()
   load_definition()
-  local pages = GetPages({})
+  local pages = GetPages(props(8))
   t.eq(pages[#pages].name, "About")
-  local _, graphics = GetControlLayout({ page_index = { Value = #pages } })
+  local _, graphics = GetControlLayout(props(8, #pages))
   local found = false
   for _, g in ipairs(graphics) do
     if g.Text == "Version " .. PluginInfo.Version then found = true end
