@@ -18,8 +18,8 @@
 
 PluginInfo = {
   Name = "Smart Spaces WI~Apple TV IP",
-  Version = "1.0.0",
-  BuildVersion = "1.0.0.0",
+  Version = "1.0.1",
+  BuildVersion = "1.0.1.0",
   -- No version in the Id: Designer matches placed instances to the installed plugin by Id, so a
   -- stable Id lets a new version update a design in place instead of needing a re-drag.
   Id = "smartspaces.appletv-ip",
@@ -3384,6 +3384,9 @@ __modules["companion.pairing"] = function(require) -- src/companion/pairing.lua
 --
 -- Unlike pyatv, this checks the Apple TV's SRP proof (setup M4) and its
 -- signature in setup M6.
+--
+-- M5 carries our display name (TLV 0x11, an OPACK {name = ...}), which the
+-- Apple TV shows under Settings > Remotes and Devices.
 
 local task = require("task")
 local srp = require("crypto.srp")
@@ -3397,6 +3400,8 @@ local frame = require("codec.frame")
 local random = require("runtime.random")
 
 local M = {}
+
+M.DISPLAY_NAME = "The Q-SYS IP Plugin"
 
 local T = tlv8.T
 
@@ -3524,10 +3529,13 @@ function Setup:m5_task()
       return ed25519.sign_task(self.ltsk, controller_x .. self.pairing_id .. public)
     end,
     { function(signature)
+        local name = opack.dict()
+        name.name = M.DISPLAY_NAME
         local inner = tlv8.encode({
           { T.identifier, self.pairing_id },
           { T.public_key, public },
           { T.signature, signature },
+          { T.name, opack.encode(name) },
         })
         local encrypted = aead.seal(self.session_key, aead.label_nonce("PS-Msg05"), inner)
         return auth_frame(frame.T.ps_next, { { T.state, "\5" }, { T.encrypted_data, encrypted } }, "_pwTy", 1)
@@ -4112,7 +4120,7 @@ function M.start(env)
           { "_idsID", opack.bytes(creds.client_id) },
           { "_pubID", "02:51:53:59:53:00" },
           { "_sf", 256 }, { "_sv", "170.18" },
-          { "model", "iPhone10,6" }, { "name", "Q-SYS" },
+          { "model", "iPhone10,6" }, { "name", pairing.DISPLAY_NAME },
         }) },
       { "_touchStart", dict({ { "_height", 1000.0 }, { "_tFl", 0 }, { "_width", 1000.0 } }) },
       { "_sessionStart", dict({

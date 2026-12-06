@@ -107,7 +107,7 @@ tools/e2e.sh                 Starts fake_atv.py and runs tests/e2e/run.lua
   - A setup M4 carrying an Error TLV gives "Wrong PIN".
   - Verify M2 with a bad signature gives `false` and `v.err == "Apple TV signature invalid"`.
   - Every task passes `t.capped`.
-- [ ] **Step 2:** Implement, following the build plan's step lists exactly, with the 0x11 name TLV omitted. Also do the two checks pyatv skips: verify the Apple TV's M4 proof (`client:verify_server`) and its M6 signature.
+- [ ] **Step 2:** Implement, following the build plan's step lists exactly, including the 0x11 name TLV (display name "The Q-SYS IP Plugin", added in 1.0.1). Also do the two checks pyatv skips: verify the Apple TV's M4 proof (`client:verify_server`) and its M6 signature.
 - [ ] **Step 3:** Run. Commit: `feat(companion): pair-setup and pair-verify as tasks`.
 
 ### Task 4: Encrypted session

@@ -298,7 +298,7 @@ function M.start(env)
           { "_idsID", opack.bytes(creds.client_id) },
           { "_pubID", "02:51:53:59:53:00" },
           { "_sf", 256 }, { "_sv", "170.18" },
-          { "model", "iPhone10,6" }, { "name", "Q-SYS" },
+          { "model", "iPhone10,6" }, { "name", pairing.DISPLAY_NAME },
         }) },
       { "_touchStart", dict({ { "_height", 1000.0 }, { "_tFl", 0 }, { "_width", 1000.0 } }) },
       { "_sessionStart", dict({

@@ -30,7 +30,7 @@ Pairing is done once per Apple TV and takes about 15 seconds.
 
 1. Press **Pair**. The Apple TV shows a 4-digit PIN.
 2. Type the PIN into the **PIN** field. Status shows "Pairing… working".
-3. When pairing finishes, Status shows **Connected** and the Credentials field fills in.
+3. When pairing finishes, Status shows **Connected** and the Credentials field fills in. On the Apple TV the plugin is listed as **The Q-SYS IP Plugin** under Settings > Remotes and Devices.
 
 If you already paired a computer with pyatv (`atvremote --protocol companion pair`), you can paste its credential string into **Credentials** instead.
 

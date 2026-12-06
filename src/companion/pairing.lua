@@ -21,6 +21,9 @@
 --
 -- Unlike pyatv, this checks the Apple TV's SRP proof (setup M4) and its
 -- signature in setup M6.
+--
+-- M5 carries our display name (TLV 0x11, an OPACK {name = ...}), which the
+-- Apple TV shows under Settings > Remotes and Devices.
 
 local task = require("task")
 local srp = require("crypto.srp")
@@ -34,6 +37,8 @@ local frame = require("codec.frame")
 local random = require("runtime.random")
 
 local M = {}
+
+M.DISPLAY_NAME = "The Q-SYS IP Plugin"
 
 local T = tlv8.T
 
@@ -161,10 +166,13 @@ function Setup:m5_task()
       return ed25519.sign_task(self.ltsk, controller_x .. self.pairing_id .. public)
     end,
     { function(signature)
+        local name = opack.dict()
+        name.name = M.DISPLAY_NAME
         local inner = tlv8.encode({
           { T.identifier, self.pairing_id },
           { T.public_key, public },
           { T.signature, signature },
+          { T.name, opack.encode(name) },
         })
         local encrypted = aead.seal(self.session_key, aead.label_nonce("PS-Msg05"), inner)
         return auth_frame(frame.T.ps_next, { { T.state, "\5" }, { T.encrypted_data, encrypted } }, "_pwTy", 1)

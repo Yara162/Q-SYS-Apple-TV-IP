@@ -189,6 +189,7 @@ t.test("pair-setup M5 and M6 produce credentials the Apple TV side agrees with",
   local inner = tlv8.decode(aead.open(session_key, aead.label_nonce("PS-Msg05"), items[T.encrypted_data]))
   local pairing_id, our_pub = inner[T.identifier], inner[T.public_key]
   t.eq(#pairing_id, 36)
+  t.eq(opack.decode(inner[T.name]).name, "The Q-SYS IP Plugin", "display name for Remotes and Devices")
   t.eq(our_pub, ed25519.public_key(H(srp_v.a)))
   local controller_x = hkdf.key("Pair-Setup-Controller-Sign-Salt", "Pair-Setup-Controller-Sign-Info", K)
   t.eq(ed25519.verify(our_pub, controller_x .. pairing_id .. our_pub, inner[T.signature]), true)
