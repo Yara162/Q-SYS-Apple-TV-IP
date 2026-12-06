@@ -1,5 +1,5 @@
 -- Vendored from https://github.com/philanc/plc at commit 9efed41 (MIT, see LICENSE in this folder).
--- Only change: require paths rewritten from "plc.x" to "vendor.plc.x".
+-- Only change: the `_internal` export table at the end (used by crypto/ed25519.lua).
 -- Copyright (c) 2015  Phil Leblanc  -- see LICENSE file
 
 ------------------------------------------------------------
@@ -315,6 +315,12 @@ return {
 	scalarmult = scalarmult,
 	base = base,
 	--
+	-- Added for this project: field helpers for the Ed25519 port.
+	_internal = {
+		car25519 = car25519, sel25519 = sel25519,
+		pack25519 = pack25519, unpack25519 = unpack25519,
+		A = A, Z = Z, M = M, S = S, inv25519 = inv25519,
+	},
 }
  -- end of ec25519 module
 
