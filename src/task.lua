@@ -11,7 +11,8 @@
 -- runs the same Lua 5.3 bytecode).
 --
 --   t:run(budget) -> used, done     run units until the next would exceed
---                                   budget (always at least one unit)
+--                                   budget (at least one unit when called
+--                                   with the full task.BUDGET)
 --   t.result                        the value, once done
 --
 --   task.loop(n, body, cost)        body(i) for i = 1..n, each costing cost
@@ -46,6 +47,15 @@ end
 -- A custom task: run(self, budget) -> used, done; set self.result when done.
 task.new = new
 
+-- May a unit costing cost run, with used spent of budget? Always when it
+-- fits. A unit too big to fit still runs when nothing has been spent in this
+-- timer callback (budget is the full task.BUDGET and used is 0), so every
+-- task makes progress; never when an enclosing task has already spent part
+-- of the callback, or the callback could run past the Core's cap.
+function task.fits(used, cost, budget)
+  return used + cost <= budget or (used == 0 and budget >= task.BUDGET)
+end
+
 function task.value(v)
   local t = new(function() return 0, true end)
   t.result = v
@@ -57,7 +67,7 @@ function task.loop(n, body, cost)
   return new(function(_, budget)
     local used = 0
     while i <= n do
-      if used > 0 and used + cost > budget then return used, false end
+      if not task.fits(used, cost, budget) then return used, false end
       body(i)
       used = used + cost
       i = i + 1
@@ -82,7 +92,7 @@ function task.seq(steps)
       else
         local step, cost = steps[i], STEP_COST
         if type(step) == "table" then step, cost = step[1], step[2] end
-        if used > 0 and used + cost > budget then return used, false end
+        if not task.fits(used, cost, budget) then return used, false end
         local r = step(value)
         used = used + cost
         if task.is_task(r) then

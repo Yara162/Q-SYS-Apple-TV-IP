@@ -210,7 +210,7 @@ function Mont:mul_task(a, b)
   tk = task.new(function(_, budget)
     local used = 0
     while i <= k do
-      if used > 0 and used + row_cost > budget then return used, false end
+      if not task.fits(used, row_cost, budget) then return used, false end
       mont_row(t, a[i], b, N, k, n0)
       used = used + row_cost
       i = i + 1

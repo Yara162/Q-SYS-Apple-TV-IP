@@ -26,4 +26,10 @@ function M.key(salt, info, secret)
   return M.derive(secret, salt, info, 32)
 end
 
+-- Lua instructions for M.key on an ikm of n bytes (default 64), for task
+-- cost accounting: one extract and one expand HMAC.
+function M.key_cost(n)
+  return sha512.hmac_cost(n or 64) + sha512.hmac_cost(100) + 500
+end
+
 return M

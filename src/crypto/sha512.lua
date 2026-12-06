@@ -61,7 +61,8 @@ end
 
 function M.hmac_cost(n)
   if M.native then return 50 end
-  return 2 * M.cost(n + 256)
+  -- inner hash over 128 + n bytes, outer over 128 + 64, plus key padding
+  return M.cost(128 + n) + M.cost(192) + 2000
 end
 
 return M
