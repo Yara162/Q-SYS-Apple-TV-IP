@@ -2,7 +2,7 @@
 
 Dec 3, 2026
 
-> Note: the protocol constants below (frame types, HID codes, HKDF labels, AAD) were written from knowledge of pyatv, not copied from its source. Confirm each one against pyatv's code and a captured transcript before coding it. See the checklist under "Risks and open questions".
+> Note: the protocol constants below were first written from knowledge of pyatv. On Dec 4–6, 2026 they were checked against pyatv 0.18.0's source: the frame types, HID and media-control codes, HKDF labels, AAD and pairing nonces are confirmed, and the session nonce layout has been corrected. Items still open are in the checklist under "Risks and open questions". Phases 1 and 2 are built; see "Phase 1–2 results".
 
 ## Goal and scope
 
@@ -61,7 +61,9 @@ Outgoing commands go down the stack and replies come back up. Pairing sits besid
 | 6 | PV_Next | Remaining pair-verify messages |
 | 8 | E_OPACK | Every encrypted message after verify |
 
-OPACK is Apple's compact binary format for dictionaries, arrays, strings, numbers and raw bytes, a bit like a binary plist. Port the type tags from pyatv's `opack.py` rather than from memory, and test it by round-tripping captured messages.
+OPACK is Apple's compact binary format for dictionaries, arrays, strings, numbers and raw bytes, a bit like a binary plist. The type tags are ported from pyatv's `opack.py` and tested against its output (`src/codec/opack.lua`).
+
+OPACK can replace a repeated value with a back-reference to an earlier one. pyatv's encoder counts dictionaries and arrays when numbering those references, but its decoder does not, so the two disagree whenever a container comes before a repeat. Our encoder therefore never writes back-references, which every decoder must accept. Our decoder reads them using pyatv's decoder rules. pyatv's own `_hidC` message contains one, so the Apple TV does send and accept them. Confirm the numbering rule against a phase 0 capture.
 
 ## Crypto layer
 
@@ -80,7 +82,9 @@ The built-in [Crypto library](https://help.qsys.com/Content/Control_Scripting/Us
 | Ed25519 (RFC 8032) | Long-term identity keys and signatures | No | Port a pure-Lua implementation | Pairing, then once per connect |
 | SRP-6a, 3072-bit group, SHA-512 | Pair-setup with the PIN | No | Big-integer library + SRP client | Once per Apple TV |
 
-**Libraries to start from.** philanc's *plc* (Pure Lua Crypto) targets Lua 5.3 and includes ChaCha20, Poly1305, X25519 and Ed25519. edubart's *lua-bint* is an arbitrary-precision integer library for Lua 5.3+. Both are MIT as far as I know; confirm the licenses and credit them in the plugin.
+**Libraries used.** philanc's *plc* (Pure Lua Crypto, MIT) supplies SHA-512, ChaCha20, Poly1305 and X25519, vendored in `src/vendor/plc/`. plc has no Ed25519, so `src/crypto/ed25519.lua` is a port of TweetNaCl's signing code (public domain) on top of plc's field arithmetic. Instead of lua-bint, `src/crypto/bigint.lua` is a small purpose-built module: SRP only needs Montgomery multiplication and exponentiation, so it needs no general division. Credits are in `NOTICE.md`.
+
+**SRP details that must match pyatv's srptools 1.0.1 exactly.** Wherever srptools hashes an integer it uses minimal big-endian bytes, with leading zero bytes dropped. Only k = H(N ‖ PAD(g)) and u = H(PAD(A) ‖ PAD(B)) pad to 384 bytes. So K = H(S), M1 = H(H(N)⊕H(g) ‖ H(I) ‖ salt ‖ A ‖ B ‖ K) and M2 = H(A ‖ M1 ‖ K) all use minimal-length values, and A is sent to the Apple TV in minimal length too. A padded implementation disagrees about 1 time in 256. The test vectors include such a case (S with a leading zero byte, and A shorter than 384 bytes). Real Apple TVs pair with pyatv, so matching srptools is the safe choice.
 
 **Making SRP fast enough**
 
@@ -97,7 +101,22 @@ The built-in [Crypto library](https://help.qsys.com/Content/Control_Scripting/Us
 - HKDF: RFC 5869 only covers SHA-256, so generate SHA-512 vectors with Python's `cryptography` package
 - SRP: generate a full transcript with a fixed secret *a* using Python `srptools` (the library pyatv uses), then match it byte for byte
 
-**Performance budget.** Time each primitive on a real Core in phase 1 and record it here. The numbers that matter: pairing under 30 seconds total, connect (verify) under 2 seconds, and a key press adding under 20 ms.
+**Performance budget.** Time each primitive on a real Core and record it here. The numbers that matter: pairing under 30 seconds total, connect (verify) under 2 seconds, and a key press adding under 20 ms. Run `lua5.3 tests/bench.lua` on a PC; the Core column needs the same calls run from a script on the Core.
+
+| Operation | PC, Lua 5.3 (Xeon 2.1 GHz), ms | Core Nano, ms |
+| --- | ---: | ---: |
+| SHA-512, 1 KB | 0.26 | |
+| HKDF session key | 0.27 | |
+| AEAD seal, 64 B (key press frame) | 0.05 | |
+| AEAD seal, 1 KB | 0.46 | |
+| X25519 public key + shared secret | 128 | |
+| Ed25519 sign | 231 | |
+| Ed25519 verify | 229 | |
+| SRP client setup (A = g^a) | 562 | |
+| SRP process (S, K, M1) | 3,371 | |
+| OPACK encode + decode `_hidC` | 0.02 | |
+
+On the PC that is about 4.3 s of computation for pairing, 0.6 s for connect and well under 1 ms per key press. If the Core is 5× slower, connect lands near 3 s, over budget. The first speed-up to try is Ed25519, which allocates a table on every field multiply.
 
 ## Pair-setup and pair-verify
 
@@ -125,11 +144,11 @@ Pairing follows the HomeKit-style handshake that pyatv implements: pair-setup ru
 2. Receive M2: Salt (16 bytes) and the Apple TV's SRP public key B (384 bytes).
 3. The user types the PIN into the plugin. Compute SRP-6a with username `Pair-Setup` and the PIN as password: client public key A, proof M1 and shared key K.
 4. Send M3: State 3, public key A, proof M1.
-5. Receive M4: the Apple TV's proof M2. Verify it. A mismatch means a wrong PIN.
+5. Receive M4: the Apple TV's proof M2. Verify it. A mismatch means a wrong PIN. (pyatv skips this check; we do it.)
 6. Generate the plugin's long-term Ed25519 key pair and a pairing ID (a UUID string).
 7. Derive `controllerX` = HKDF(K, salt `Pair-Setup-Controller-Sign-Salt`, info `Pair-Setup-Controller-Sign-Info`). Sign `controllerX ‖ pairingID ‖ publicKey`.
 8. Encrypt a sub-TLV of {identifier, public key, signature} with key HKDF(K, `Pair-Setup-Encrypt-Salt`, `Pair-Setup-Encrypt-Info`) and nonce `PS-Msg05`. Send it as M5.
-9. Receive M6 and decrypt it with nonce `PS-Msg06`. It holds the Apple TV's identifier, its long-term public key and a signature over `accessoryX ‖ identifier ‖ publicKey`, where accessoryX uses the `Pair-Setup-Accessory-Sign` salt and info. Verify the signature.
+9. Receive M6 and decrypt it with nonce `PS-Msg06`. It holds the Apple TV's identifier, its long-term public key and a signature over `accessoryX ‖ identifier ‖ publicKey`, where accessoryX uses the `Pair-Setup-Accessory-Sign` salt and info. Verify the signature. (pyatv also skips this; we do it.)
 10. Store the credentials: pairing ID, Ed25519 private seed (32 bytes), Apple TV identifier and Apple TV public key (32 bytes).
 
 **Pair-verify (every connect)**
@@ -148,7 +167,7 @@ Once pair-verify succeeds, every frame is an encrypted OPACK message, and remote
 **Encrypted frames**
 
 - Frame type E_OPACK (8). The length in the header counts the ciphertext plus the 16-byte Poly1305 tag.
-- ChaCha20-Poly1305 with a 12-byte nonce: 4 zero bytes, then a 64-bit little-endian counter. Each direction keeps its own counter, starting at 0.
+- ChaCha20-Poly1305 with a 12-byte nonce: the 64-bit counter in little-endian order **first**, then 4 zero bytes. This is pyatv's `Chacha20Cipher(nonce_length=12)`, which encodes the counter as a 12-byte little-endian integer. (An earlier draft of this plan had the zeros first; that is the pairing-message layout, not the session one.) Each direction keeps its own counter, starting at 0.
 - The 4-byte frame header is the AAD. Confirm this first; if it's wrong, every frame fails authentication.
 
 **Message envelope (OPACK dictionary)**
@@ -182,6 +201,25 @@ Once pair-verify succeeds, every frame is an encrypted OPACK message, and remote
 **Apps.** `FetchLaunchableApplicationsEvent` returns bundle IDs and names, which fill a combo box. `_launchApp` with `_bundleID` opens one.
 
 **Power.** Wake (13) and Sleep (12) are HID keys. How to read power state back is an open question for phase 0. The fallback is to treat "connected and responding" as on.
+
+## Phase 1–2 results
+
+Built Dec 4–6, 2026, in pure Lua 5.3 with no Q-SYS calls. Run every test with `lua5.3 tests/run.lua` (set `SLOW=1` to add the 1,000-iteration X25519 check).
+
+| Module | Checked against |
+| --- | --- |
+| `crypto/sha512` | FIPS 180-2, RFC 4231 HMAC cases 1, 2, 6 |
+| `crypto/hkdf` | pyatv `hkdf_expand` for all six pairing and session label pairs; `cryptography` HKDF-SHA512 |
+| `crypto/aead` | RFC 8439 §2.8.2; pyatv session-frame (counter) and `PS-Msg05` (label) encryption; tamper cases |
+| `crypto/x25519` | RFC 7748 §5.2 and §6.1, including the 1,000-iteration test |
+| `crypto/ed25519` | RFC 8032 §7.1 tests 1–3; `cryptography` signatures up to 1 KB; rejects S ≥ L |
+| `crypto/bigint` | Python modular arithmetic over the 3072-bit prime |
+| `crypto/srp` | srptools 1.0.1 transcripts, including leading-zero S and A |
+| `codec/tlv8` | pyatv `write_tlv` at 1, 255, 256 and 384 bytes |
+| `codec/opack` | pyatv `opack.pack`, including 14/15-item containers and string/bytes size boundaries |
+| `codec/frame` | Header layout; streaming reader with every possible split point |
+
+Expected values for the Python-checked rows are generated by `tools/gen_vectors.py` and committed in `tests/vectors/`.
 
 ## Plugin architecture
 
@@ -221,10 +259,10 @@ Write the plugin as separate Lua modules and compile them into one `.qplug`. Kee
 
 ## Build phases
 
-Build from the bottom up and pass a test at every gate. Phase 0 answers the one question that decides whether the plugin can replace IR: does the Apple TV wake over IP?
+Build from the bottom up and pass a test at every gate. Phase 0 answers the one question that decides whether the plugin works at all: does Companion still pair and take commands on current tvOS (27.2.1 on the test unit)? Waking from sleep matters less, because commissioning sets every Apple TV to never sleep (see `docs/SETUP.md`).
 
-1. **Capture and spike (laptop, no Q-SYS).** Install pyatv, pair the Companion protocol with `atvremote`, and log every frame through `atvproxy`. Put the Apple TV to sleep for an hour and try waking it over IP.
-    - Done when: you have saved transcripts of pair-setup, pair-verify, startup and key presses, plus a clear yes or no on waking from sleep.
+1. **Capture and spike (laptop, no Q-SYS).** Install pyatv, pair the Companion protocol with `atvremote`, and log every frame through `atvproxy`. Also put the Apple TV to sleep with the Sleep command and try waking it over IP, to learn what the plugin's Wake button can do after someone sleeps it on purpose.
+    - Done when: you have saved transcripts of pair-setup, pair-verify, startup and key presses, a yes or no on Companion working on tvOS 27, and a yes or no on waking from sleep.
 2. **Crypto library in emulation.** Port or write each primitive and run the RFC and Python vectors in Designer emulation. Then time each one on a real Core.
     - Done when: every vector passes and the timing table in the crypto section is filled in.
 3. **Codecs.** TLV8 with long-value splitting, OPACK encode and decode, frame buffering.
@@ -242,11 +280,11 @@ Build from the bottom up and pass a test at every gate. Phase 0 answers the one 
 
 ## Risks and open questions
 
-The biggest risk is waking from deep sleep. If IP wake isn't reliable, the plugin still replaces IR for everything except power-on. An existing [RTI Apple TV driver](https://driverstore.rticontrol.com/driver/david-bowdler-apple-tv-control) switches to IR when the Apple TV is asleep or IP drops out, which suggests this is a real problem.
+Waking from deep sleep is unreliable over IP. An existing [RTI Apple TV driver](https://driverstore.rticontrol.com/driver/david-bowdler-apple-tv-control) switches to IR when the Apple TV is asleep or IP drops out. This is handled at commissioning instead of in the plugin: every Apple TV is set to never sleep (`docs/SETUP.md`), so the plugin never has to wake one from deep sleep in normal use. The biggest remaining risk is Apple changing Companion in a tvOS update.
 
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
-| No reliable wake over IP | IR still needed for power-on | Test in phase 0; offer an optional IR fallback output |
+| No reliable wake over IP | Apple TV unreachable after someone puts it to sleep | Commissioning sets Sleep After to Never (`docs/SETUP.md`). Test IP wake in phase 0 to decide what the Sleep and Wake buttons do. |
 | Apple changes Companion in a tvOS update | Plugin breaks until fixed | It's an undocumented protocol. An older [Homebridge Apple TV plugin](https://github.com/lukasroegner/homebridge-apple-tv-remote) stopped working at tvOS 15. Watch pyatv's issue tracker after each tvOS release. |
 | Pure-Lua SRP too slow on the Core | Pairing feels stuck | Short secret exponent, Montgomery multiplication, coroutine slices, progress text |
 | Port 5353 conflict with the Core's mDNS responder | No auto-discovery | QU-bit queries from an ephemeral port; manual IP mode |
@@ -255,16 +293,19 @@ The biggest risk is waking from deep sleep. If IP wake isn't reliable, the plugi
 
 **To confirm against pyatv's source and a capture before writing code**
 
-- [ ] Frame type numbers: PS_Start 3, PS_Next 4, PV_Start 5, PV_Next 6, E_OPACK 8
-- [ ] Session AAD is the 4-byte header, and the nonce layout
-- [ ] HKDF salt and info strings for session keys (`ClientEncrypt-main` / `ServerEncrypt-main`)
+- [x] Frame type numbers: PS_Start 3, PS_Next 4, PV_Start 5, PV_Next 6, E_OPACK 8 (pyatv 0.18.0 `companion/connection.py`)
+- [x] Session AAD is the 4-byte header. The nonce layout was wrong in the first draft and is now corrected: counter first, then zeros.
+- [x] HKDF salt and info strings for session keys: empty salt, `ClientEncrypt-main` / `ServerEncrypt-main` (`companion/protocol.py`)
+- [x] Pairing nonces `PS-Msg05/06` and `PV-Msg02/03`, with 4 zero bytes first (`auth/hap_srp.py`)
 - [ ] Exact `_systemInfo`, `_sessionStart` and `_interest` payloads
-- [ ] HID and media-control code numbers
-- [ ] How to read power state
-- [ ] `Crypto.HMAC` accepts SHA-512 on the Core
+- [x] HID codes 1–19 and media-control codes (1 play, 2 pause, 3 next, 4 previous, 5/6 get/set volume, 7 skip, 8–11 fast-forward and rewind) (`companion/api.py`)
+- [ ] How to read power state. pyatv sends `FetchAttentionState` (which newer tvOS may no longer answer) and subscribes to `SystemStatus` / `TVSystemStatus` events: 1 asleep, 2 screensaver, 3 awake. Confirm on tvOS 27.
+- [ ] Companion still pairs and works on tvOS 27.2.1 (Apple TV 4K A2737); phase 0
+- [ ] OPACK back-reference numbering in messages the Apple TV sends; phase 0 capture
+- [ ] `Crypto.Digest` / `Crypto.HMAC` accept SHA-512 on the Core. `crypto/sha512.lua` self-tests the native calls at load and falls back to pure Lua, so a wrong guess only costs speed.
 - [ ] UdpSocket can send to the mDNS multicast address and receive the replies
 - [ ] Which folder Lua can write files to on the Core
-- [ ] Licenses of plc, lua-bint and pyatv, and how to credit them
+- [x] Licenses: plc MIT, TweetNaCl public domain, pyatv and srptools MIT (reference only). Credits in `NOTICE.md`. lua-bint is not used.
 
 ## Sources
 
