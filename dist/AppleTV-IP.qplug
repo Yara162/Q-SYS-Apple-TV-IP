@@ -4064,9 +4064,11 @@ function M.start(env)
     if state == 2 then
       worker:submit(verify:m2_task(msg), function(bytes)
         if not bytes then
-          if verify.err and verify.err:find("^Pair required") then
-            fail(verify.err, false)
-            status(S.COMPROMISED, verify.err)
+          local err = verify.err or ""
+          if err:find("^Pair required") or err == "Apple TV signature invalid" then
+            -- These credentials do not match this Apple TV: retrying cannot help.
+            fail(err, false)
+            status(S.COMPROMISED, "Pair required")
           else
             fail(verify.err or "pair-verify failed", true)
           end
@@ -4256,6 +4258,8 @@ controller.start({
   io = io,
   dir = dir,
   os = os,
+  -- Only set by the end-to-end test (tests/e2e/run.lua); nil on a Core.
+  mdns_port = rawget(_G, "APPLETV_TEST_MDNS_PORT"),
 })
 
 end
