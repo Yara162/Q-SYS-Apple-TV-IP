@@ -1,8 +1,12 @@
 -- Unsigned big integers sized for SRP-6a over the RFC 5054 3072-bit group.
 --
--- Numbers are little-endian arrays of 24-bit limbs, kept normalized (no
--- high zero limbs; zero is {0}). A product of two limbs is under 2^48, so
--- sums of products and carries stay well inside Lua's signed 64-bit integers.
+-- Numbers are little-endian arrays of 30-bit limbs, kept normalized (no
+-- high zero limbs; zero is {0}). A limb product is under 2^60, so the
+-- Montgomery inner step t + a*b + m*n + carry stays under 2^62, inside Lua's
+-- signed 64-bit integers.
+--
+-- Montgomery multiplication ticks the scheduler once per row, so SRP runs in
+-- slices inside a coroutine on the Q-SYS Core (see sched.lua).
 --
 -- Only what SRP needs is here: byte conversion, add, sub, compare, plain
 -- multiply, and Montgomery modular multiply/exponentiate. There is no
@@ -17,9 +21,11 @@
 --     step, if given, is called every 32 modular multiplications so a
 --     caller can yield (e.g. from a coroutine on the Q-SYS Core).
 
+local sched = require("sched")
+
 local M = {}
 
-local BITS = 24
+local BITS = 30
 local MASK = (1 << BITS) - 1
 
 local function normalize(n)
@@ -30,28 +36,37 @@ local function normalize(n)
 end
 
 function M.from_bytes(s)
-  local n, limb, shift, k = {}, 0, 0, 1
+  local n, acc, nbits, k = {}, 0, 0, 1
   for i = #s, 1, -1 do
-    limb = limb | (s:byte(i) << shift)
-    shift = shift + 8
-    if shift == BITS then
-      n[k] = limb; k = k + 1; limb, shift = 0, 0
+    acc = acc | (s:byte(i) << nbits)
+    nbits = nbits + 8
+    if nbits >= BITS then
+      n[k] = acc & MASK; k = k + 1
+      acc = acc >> BITS
+      nbits = nbits - BITS
     end
   end
-  if shift > 0 then n[k] = limb end
+  if nbits > 0 then n[k] = acc end
   return normalize(n)
 end
 
 function M.to_bytes_padded(n, len)
-  local out, k = {}, 0
+  local out, acc, nbits = {}, 0, 0
   for i = 1, #n do
-    local limb = n[i]
-    for _ = 1, 3 do
-      k = k + 1
-      out[k] = limb & 0xff
-      limb = limb >> 8
+    acc = acc | (n[i] << nbits)
+    nbits = nbits + BITS
+    while nbits >= 8 do
+      out[#out + 1] = acc & 0xff
+      acc = acc >> 8
+      nbits = nbits - 8
     end
   end
+  while nbits > 0 do
+    out[#out + 1] = acc & 0xff
+    acc = acc >> 8
+    nbits = nbits - 8
+  end
+  local k = #out
   while k > 1 and out[k] == 0 do out[k] = nil; k = k - 1 end
   local chars = {}
   for i = k, 1, -1 do chars[#chars + 1] = string.char(out[i]) end
@@ -148,36 +163,35 @@ local function sub_in_place(r, N, k)
   r[k + 1] = (r[k + 1] or 0) - borrow
 end
 
--- Montgomery product a*b*R^-1 mod N (CIOS), with R = 2^(24k).
--- a, b are k-limb arrays < N. Returns a new k-limb array < N.
+-- Lua VM instructions per Montgomery row, per limb (measured), for ticking.
+local ROW_COST_PER_LIMB = 16
+
+-- Montgomery product a*b*R^-1 mod N (CIOS with the multiply and reduce
+-- loops fused), with R = 2^(30k). a, b are k-limb arrays < N. Returns a new
+-- k-limb array < N.
 function Mont:mul(a, b)
   local N, k, n0 = self.N, self.k, self.n0
+  local tick, row_cost = sched.tick, self.row_cost
   local t = {}
-  for i = 1, k + 2 do t[i] = 0 end
+  for i = 1, k + 1 do t[i] = 0 end
+  local N1, b1 = N[1], b[1]
   for i = 1, k do
-    local ai, C = a[i], 0
-    for j = 1, k do
-      local s = t[j] + ai * b[j] + C
-      t[j] = s & MASK
-      C = s >> BITS
-    end
-    local s = t[k + 1] + C
-    t[k + 1] = s & MASK
-    t[k + 2] = s >> BITS
-    local m = (t[1] * n0) & MASK
-    C = (t[1] + m * N[1]) >> BITS
+    local ai = a[i]
+    local s = t[1] + ai * b1
+    local m = ((s & MASK) * n0) & MASK
+    local C = (s + m * N1) >> BITS
     for j = 2, k do
-      s = t[j] + m * N[j] + C
+      s = t[j] + ai * b[j] + m * N[j] + C
       t[j - 1] = s & MASK
       C = s >> BITS
     end
     s = t[k + 1] + C
     t[k] = s & MASK
-    t[k + 1] = t[k + 2] + (s >> BITS)
-    t[k + 2] = 0
+    t[k + 1] = s >> BITS
+    tick(row_cost)
   end
   if geq(t, N, k) then sub_in_place(t, N, k) end
-  t[k + 1], t[k + 2] = nil, nil
+  t[k + 1] = nil
   return t
 end
 
@@ -185,9 +199,9 @@ function M.mont(N_bytes)
   local N = M.from_bytes(N_bytes)
   if N[1] & 1 == 0 then error("bigint: modulus must be odd") end
   local k = #N
-  local ctx = setmetatable({N = N, k = k}, Mont)
+  local ctx = setmetatable({N = N, k = k, row_cost = ROW_COST_PER_LIMB * k}, Mont)
 
-  -- n0 = -N^-1 mod 2^24, by Newton iteration (each step doubles the
+  -- n0 = -N^-1 mod 2^30, by Newton iteration (each step doubles the
   -- number of correct low bits).
   local inv = 1
   for _ = 1, 5 do inv = (inv * (2 - N[1] * inv)) & MASK end
@@ -205,6 +219,7 @@ function M.mont(N_bytes)
     r[k + 1] = carry
     if geq(r, N, k) then sub_in_place(r, N, k) end
     r[k + 1] = nil
+    sched.tick(12 * k)
   end
   ctx.R2 = r
   ctx.one = fixed({1}, k)
@@ -233,17 +248,25 @@ function Mont:modpow(base, exp, step)
   tbl[1] = self:mul(fixed(base, k), self.R2)
   for w = 2, 15 do tbl[w] = mul(tbl[w - 1], tbl[1]) end
 
+  -- 4-bit windows of the exponent, from the top; window w covers bits
+  -- 4w .. 4w+3 (limbs are 30 bits, so a window may span two limbs).
+  local function window(w)
+    local v = 0
+    for b = 3, 0, -1 do
+      local pos = 4 * w + b
+      local limb = exp[pos // BITS + 1] or 0
+      v = (v << 1) | ((limb >> (pos % BITS)) & 1)
+    end
+    return v
+  end
   local x = nil
-  for i = #exp, 1, -1 do
-    local limb = exp[i]
-    for shift = BITS - 4, 0, -4 do -- 24 bits = six 4-bit windows
-      local w = (limb >> shift) & 15
-      if x then
-        for _ = 1, 4 do x = mul(x, x) end
-        if w ~= 0 then x = mul(x, tbl[w]) end
-      elseif w ~= 0 then
-        x = tbl[w]
-      end
+  for w = (#exp * BITS + 3) // 4 - 1, 0, -1 do
+    local v = window(w)
+    if x then
+      for _ = 1, 4 do x = mul(x, x) end
+      if v ~= 0 then x = mul(x, tbl[v]) end
+    elseif v ~= 0 then
+      x = tbl[v]
     end
   end
   x = x or tbl[0]

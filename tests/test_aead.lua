@@ -74,3 +74,23 @@ t.test("nil AAD equals empty AAD; empty plaintext round-trips", function()
   t.eq(#sealed, 16)
   t.eq(aead.open(rfc.key, rfc.nonce, sealed, ""), "")
 end)
+
+t.test("multi-chunk messages round-trip and match a single pass", function()
+  local key = ("k"):rep(32)
+  for _, n in ipairs({ 1023, 1024, 1025, 3506, 5000 }) do
+    local plain = ("abcdefg"):rep(1000):sub(1, n)
+    local sealed = aead.seal(key, aead.counter_nonce(7), plain, "\8\0\0\0")
+    local plc = require("vendor.plc.aead_chacha_poly")
+    local ct, tag = plc.encrypt("\8\0\0\0", key, aead.counter_nonce(7):sub(5), aead.counter_nonce(7):sub(1, 4), plain)
+    t.eq(sealed, ct .. tag, "size " .. n)
+    t.eq(aead.open(key, aead.counter_nonce(7), sealed, "\8\0\0\0"), plain, "open size " .. n)
+  end
+end)
+
+t.test("a 3.5 KB frame fits the Core's execution cap", function()
+  local key, plain = ("k"):rep(32), ("x"):rep(3506)
+  local sealed, s1, l1 = t.capped(aead.seal, key, aead.counter_nonce(3), plain, "\8\0\13\194")
+  local opened, s2, l2 = t.capped(aead.open, key, aead.counter_nonce(3), sealed, "\8\0\13\194")
+  t.eq(opened, plain)
+  t.ok(l1 < 150000 and l2 < 150000, "largest slices " .. l1 .. ", " .. l2)
+end)

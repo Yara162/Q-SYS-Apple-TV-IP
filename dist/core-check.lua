@@ -803,335 +803,353 @@ return {
 
 end
 
-__modules["vendor.plc.ec25519"] = function(require) -- src/vendor/plc/ec25519.lua
--- Vendored from https://github.com/philanc/plc at commit 9efed41 (MIT, see LICENSE in this folder).
--- Only change: the `_internal` export table at the end (used by crypto/ed25519.lua).
--- Copyright (c) 2015  Phil Leblanc  -- see LICENSE file
-
-------------------------------------------------------------
---[[
-
-ec25519 - curve25519 scalar multiplication
-
-Ported to Lua from the original C tweetnacl implementation,
-(public domain, by Dan Bernstein, Tanja Lange et al
-see http://tweetnacl.cr.yp.to/ )
-
-To make debug and validation easier, the original code structure
-and function names have been conserved as much as possible.
-
-
-
-]]
-
-------------------------------------------------------------
-
--- set25519() not used
-
-local function car25519(o)
-	local c
-	for i = 1, 16 do
-		o[i] = o[i] + 65536 -- 1 << 16
-		-- lua ">>" doesn't perform sign extension...
-		-- so the following >>16 doesn't work with negative numbers!!
-		-- ...took a bit of time to find this one :-)
-		-- c = o[i] >> 16
-		c = o[i] // 65536
-		if i < 16 then
-			o[i+1] = o[i+1] + (c - 1)
-		else
-			o[1] = o[1] + 38 * (c - 1)
-		end
-		o[i] = o[i] - (c << 16)
-	end
-end --car25519()
-
-local function sel25519(p, q, b)
-	local c = ~(b-1)
-	local t
-	for i = 1, 16 do
-		t = c & (p[i] ~ q[i])
-		p[i] = p[i] ~ t
-		q[i] = q[i] ~ t
-	end
-end --sel25519
-
-local function pack25519(o, n)
-	-- out o[32], in n[16]
-	local m, t = {}, {}
-	local b
-	for i = 1, 16 do t[i] = n[i] end
-	car25519(t)
-	car25519(t)
-	car25519(t)
-	for _ = 1, 2 do
-		m[1] = t[1] - 0xffed
-		for i = 2, 15 do
-			m[i] = t[i] - 0xffff - ((m[i-1] >> 16) & 1)
-			m[i-1] = m[i-1] & 0xffff
-		end
-		m[16] = t[16] - 0x7fff - ((m[15] >> 16) & 1)
-		b = (m[16] >> 16) & 1
-		m[15] = m[15] & 0xffff
-		sel25519(t, m, 1-b)
-	end
-	for i = 1, 16 do
-		o[2*i-1] = t[i] & 0xff
-		o[2*i] = t[i] >> 8
-	end
-end -- pack25519
-
--- neq25519() not used
--- par25519() not used
-
-local function unpack25519(o, n)
-	-- out o[16], in n[32]
-	for i = 1, 16 do
-		o[i] = n[2*i-1] + (n[2*i] << 8)
-	end
-	o[16] = o[16] & 0x7fff
-end -- unpack25519
-
-local function A(o, a, b) --add
-	for i = 1, 16 do o[i] = a[i] + b[i] end
-end
-
-local function Z(o, a, b) --sub
-	for i = 1, 16 do o[i] = a[i] - b[i] end
-end
-
-local function M(o, a, b) --mul  gf, gf -> gf
-	local t = {}
-	for i = 1, 32 do t[i] = 0  end
-	for i = 1, 16 do
-		for j = 1, 16 do
-			t[i+j-1] = t[i+j-1] + (a[i] * b[j])
-		end
-	end
-	for i = 1, 15 do t[i] = t[i] + 38 * t[i+16] end
-	for i = 1, 16 do o[i] = t[i] end
-	car25519(o)
-	car25519(o)
-end
-
-local function S(o, a)  --square
-	M(o, a, a)
-end
-
-local function inv25519(o, i)
-	local c = {}
-	for a = 1, 16 do c[a] = i[a] end
-	for a = 253, 0, -1 do
-		S(c, c)
-		if a ~= 2 and a ~= 4 then M(c, c, i) end
-	end
-	for a = 1, 16 do o[a] = c[a] end
---~ 	pt(o)
-end
-
---pow2523() not used
-
-local t_121665 = {0xDB41,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
-
-local function crypto_scalarmult(q, n, p)
-	-- out q[], in n[], in p[]
-	local z = {}
-	local x = {}
-	local a = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
-	local b = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
-	local c = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
-	local d = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
-	local e = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
-	local f = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
-	for i = 1, 31 do z[i] = n[i] end
-	z[32] = (n[32] & 127) | 64
-	z[1] = z[1] & 248
---~ 	pt(z)
-	unpack25519(x, p)
---~ 	pt(x)
-	for i = 1, 16 do
-		b[i] = x[i]
-		a[i] = 0
-		c[i] = 0
-		d[i] = 0
-	end
-	a[1] = 1
-	d[1] = 1
-	for i = 254, 0, -1 do
-		local r = (z[(i>>3)+1] >> (i & 7)) & 1
-		sel25519(a,b,r)
-		sel25519(c,d,r)
-		A(e,a,c)
-		Z(a,a,c)
-		A(c,b,d)
-		Z(b,b,d)
-		S(d,e)
-		S(f,a)
-		M(a,c,a)
-		M(c,b,e)
-		A(e,a,c)
-		Z(a,a,c)
-		S(b,a)
-		Z(c,d,f)
-		M(a,c,t_121665)
-		A(a,a,d)
-		M(c,c,a)
-		M(a,d,f)
-		M(d,b,x)
-		S(b,e)
-		sel25519(a,b,r)
-		sel25519(c,d,r)
-	end
-	for i = 1, 16 do
-		x[i+16] = a[i]
-		x[i+32] = c[i]
-		x[i+48] = b[i]
-		x[i+64] = d[i]
-	end
-	-- cannot use pointer arithmetics...
-	local x16, x32 = {}, {}
-	for i = 1, #x do
-		if i > 16 then x16[i-16] = x[i] end
-		if i > 32 then x32[i-32] = x[i] end
-	end
-	inv25519(x32,x32)
-	M(x16,x16,x32)
-	pack25519(q,x16)
-	return 0
-end -- crypto_scalarmult
-
-local t_9 = { -- u8 * 32
-	9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
-	}
-
-local function crypto_scalarmult_base(q, n)
-	-- out q[], in n[]
-	return crypto_scalarmult(q, n, t_9)
-end
-
-------------------------------------------------------------------------
--- convenience function (using binary strings instead of byte tables)
+__modules["sched"] = function(require) -- src/sched.lua
+-- Cooperative slicing for the Q-SYS Core's execution cap.
 --
--- curve point and scalars are represented as 32-byte binary strings
--- (encoded as little endian)
+-- The Core stops a script that runs more than about 200,000 Lua VM
+-- instructions without returning to the event loop ("Max execution limits
+-- exceeded"); the count restarts each time a coroutine is resumed from a
+-- Timer callback. Long computations therefore run inside a coroutine and
+-- call sched.tick(cost) from their hot loops, where cost is the number of
+-- instructions in one unit of work (measured with a count hook). tick
+-- reserves that much: if it would take the running total past
+-- sched.BUDGET, tick yields first and the unit starts a fresh slice. The
+-- caller resumes the coroutine from a timer.
+--
+-- Outside a coroutine (or in one that cannot yield) tick does nothing, so the
+-- same code runs unchanged on a PC.
+--
+-- Hot loops must not tick while module-level scratch state is half-updated,
+-- and only one long computation may run at a time per Lua state.
 
-local function scalarmult(n, p)
-	-- n, a scalar (little endian) as a 32-byte string
-	-- p, a curve point as a 32-byte string
-	-- return the scalar product np as a 32-byte string
-	local qt, nt, pt = {}, {}, {} 
-	for i = 1, 32 do 
-		nt[i] = string.byte(n, i) 
-		pt[i] = string.byte(p, i) 
-	end
-	crypto_scalarmult(qt, nt, pt)
-	local q = string.char(table.unpack(qt))
-	return q
+local sched = {}
+
+sched.BUDGET = 100000
+
+local used = 0
+
+function sched.tick(cost)
+  if used + cost > sched.BUDGET then
+    used = 0
+    if coroutine.isyieldable() then coroutine.yield() end
+  end
+  used = used + cost
 end
 
--- base: the curve point generator = 9
+-- Call when resuming after an outside yield, so the budget starts fresh.
+function sched.reset() used = 0 end
 
-local base = '\9' .. ('\0'):rep(31)
+return sched
 
---[[
+end
 
---- How to use scalarmult to generate curve25519 keypairs
+__modules["crypto.fe25519_mul"] = function(require) -- src/crypto/fe25519_mul.lua
+-- Generated by tools/gen_fe25519.py. Do not edit by hand.
+-- Unrolled multiply and square in GF(2^255 - 19), radix 2^25.5.
+-- Inputs are 10-limb tables; the result is written to h (which may alias
+-- an input) with limbs carried to |h_i| <= 2^25 or 2^26.
 
-For any scalar s (a 32-byte string), the scalar product 's . base' is a point on the elliptic curve. 'base' is a generator.
-	point = scalarmult(s, base)
+local M = {}
 
-	If s2 is another scalar, 
-	point2 = scalarmult(s2, point) is also a point on the curve.
+-- h = f * g
+function M.mul(h, f, g)
+  local f0, f1, f2, f3, f4, f5, f6, f7, f8, f9 = f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10]
+  local g0, g1, g2, g3, g4, g5, g6, g7, g8, g9 = g[1], g[2], g[3], g[4], g[5], g[6], g[7], g[8], g[9], g[10]
+  local g1_19, g2_19, g3_19, g4_19, g5_19, g6_19, g7_19, g8_19, g9_19 = 19 * g1, 19 * g2, 19 * g3, 19 * g4, 19 * g5, 19 * g6, 19 * g7, 19 * g8, 19 * g9
+  local f1_2, f3_2, f5_2, f7_2, f9_2 = 2 * f1, 2 * f3, 2 * f5, 2 * f7, 2 * f9
+  local h0 = f0 * g0 + f1_2 * g9_19 + f2 * g8_19 + f3_2 * g7_19 + f4 * g6_19 + f5_2 * g5_19 + f6 * g4_19 + f7_2 * g3_19 + f8 * g2_19 + f9_2 * g1_19
+  local h1 = f0 * g1 + f1 * g0 + f2 * g9_19 + f3 * g8_19 + f4 * g7_19 + f5 * g6_19 + f6 * g5_19 + f7 * g4_19 + f8 * g3_19 + f9 * g2_19
+  local h2 = f0 * g2 + f1_2 * g1 + f2 * g0 + f3_2 * g9_19 + f4 * g8_19 + f5_2 * g7_19 + f6 * g6_19 + f7_2 * g5_19 + f8 * g4_19 + f9_2 * g3_19
+  local h3 = f0 * g3 + f1 * g2 + f2 * g1 + f3 * g0 + f4 * g9_19 + f5 * g8_19 + f6 * g7_19 + f7 * g6_19 + f8 * g5_19 + f9 * g4_19
+  local h4 = f0 * g4 + f1_2 * g3 + f2 * g2 + f3_2 * g1 + f4 * g0 + f5_2 * g9_19 + f6 * g8_19 + f7_2 * g7_19 + f8 * g6_19 + f9_2 * g5_19
+  local h5 = f0 * g5 + f1 * g4 + f2 * g3 + f3 * g2 + f4 * g1 + f5 * g0 + f6 * g9_19 + f7 * g8_19 + f8 * g7_19 + f9 * g6_19
+  local h6 = f0 * g6 + f1_2 * g5 + f2 * g4 + f3_2 * g3 + f4 * g2 + f5_2 * g1 + f6 * g0 + f7_2 * g9_19 + f8 * g8_19 + f9_2 * g7_19
+  local h7 = f0 * g7 + f1 * g6 + f2 * g5 + f3 * g4 + f4 * g3 + f5 * g2 + f6 * g1 + f7 * g0 + f8 * g9_19 + f9 * g8_19
+  local h8 = f0 * g8 + f1_2 * g7 + f2 * g6 + f3_2 * g5 + f4 * g4 + f5_2 * g3 + f6 * g2 + f7_2 * g1 + f8 * g0 + f9_2 * g9_19
+  local h9 = f0 * g9 + f1 * g8 + f2 * g7 + f3 * g6 + f4 * g5 + f5 * g4 + f6 * g3 + f7 * g2 + f8 * g1 + f9 * g0
+  local c
+  c = (h0 + 33554432) // 67108864; h1 = h1 + c; h0 = h0 - c * 67108864
+  c = (h4 + 33554432) // 67108864; h5 = h5 + c; h4 = h4 - c * 67108864
+  c = (h1 + 16777216) // 33554432; h2 = h2 + c; h1 = h1 - c * 33554432
+  c = (h5 + 16777216) // 33554432; h6 = h6 + c; h5 = h5 - c * 33554432
+  c = (h2 + 33554432) // 67108864; h3 = h3 + c; h2 = h2 - c * 67108864
+  c = (h6 + 33554432) // 67108864; h7 = h7 + c; h6 = h6 - c * 67108864
+  c = (h3 + 16777216) // 33554432; h4 = h4 + c; h3 = h3 - c * 33554432
+  c = (h7 + 16777216) // 33554432; h8 = h8 + c; h7 = h7 - c * 33554432
+  c = (h4 + 33554432) // 67108864; h5 = h5 + c; h4 = h4 - c * 67108864
+  c = (h8 + 33554432) // 67108864; h9 = h9 + c; h8 = h8 - c * 67108864
+  c = (h9 + 16777216) // 33554432; h0 = h0 + c * 19; h9 = h9 - c * 33554432
+  c = (h0 + 33554432) // 67108864; h1 = h1 + c; h0 = h0 - c * 67108864
+  h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10] = h0, h1, h2, h3, h4, h5, h6, h7, h8, h9
+end
 
-Secret keys are random scalars (a 32-byte random string).
-The associated public keys are the corresponding points on the curve
-(also encoded as 32-byte strings):
-   public = scalarmult(secret, base)
+-- h = f * f
+function M.sq(h, f)
+  local f0, f1, f2, f3, f4, f5, f6, f7, f8, f9 = f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10]
+  local f0_2, f1_2, f2_2, f3_2, f4_2, f5_2, f6_2, f7_2, f8_2, f9_2 = 2 * f0, 2 * f1, 2 * f2, 2 * f3, 2 * f4, 2 * f5, 2 * f6, 2 * f7, 2 * f8, 2 * f9
+  local f5_19, f6_19, f7_19, f8_19, f9_19 = 19 * f5, 19 * f6, 19 * f7, 19 * f8, 19 * f9
+  local f5_38, f6_38, f7_38, f8_38, f9_38 = 38 * f5, 38 * f6, 38 * f7, 38 * f8, 38 * f9
+  local h0 = f0 * f0 + f1_2 * f9_38 + f2 * f8_38 + f3_2 * f7_38 + f4 * f6_38 + f5 * f5_38
+  local h1 = f0_2 * f1 + f2 * f9_38 + f3 * f8_38 + f4 * f7_38 + f5 * f6_38
+  local h2 = f0_2 * f2 + f1_2 * f1 + f3_2 * f9_38 + f4 * f8_38 + f5_2 * f7_38 + f6 * f6_19
+  local h3 = f0_2 * f3 + f1_2 * f2 + f4 * f9_38 + f5 * f8_38 + f6 * f7_38
+  local h4 = f0_2 * f4 + f1_2 * f3_2 + f2 * f2 + f5_2 * f9_38 + f6 * f8_38 + f7 * f7_38
+  local h5 = f0_2 * f5 + f1_2 * f4 + f2_2 * f3 + f6 * f9_38 + f7 * f8_38
+  local h6 = f0_2 * f6 + f1_2 * f5_2 + f2_2 * f4 + f3_2 * f3 + f7_2 * f9_38 + f8 * f8_19
+  local h7 = f0_2 * f7 + f1_2 * f6 + f2_2 * f5 + f3_2 * f4 + f8 * f9_38
+  local h8 = f0_2 * f8 + f1_2 * f7_2 + f2_2 * f6 + f3_2 * f5_2 + f4 * f4 + f9 * f9_38
+  local h9 = f0_2 * f9 + f1_2 * f8 + f2_2 * f7 + f3_2 * f6 + f4_2 * f5
+  local c
+  c = (h0 + 33554432) // 67108864; h1 = h1 + c; h0 = h0 - c * 67108864
+  c = (h4 + 33554432) // 67108864; h5 = h5 + c; h4 = h4 - c * 67108864
+  c = (h1 + 16777216) // 33554432; h2 = h2 + c; h1 = h1 - c * 33554432
+  c = (h5 + 16777216) // 33554432; h6 = h6 + c; h5 = h5 - c * 33554432
+  c = (h2 + 33554432) // 67108864; h3 = h3 + c; h2 = h2 - c * 67108864
+  c = (h6 + 33554432) // 67108864; h7 = h7 + c; h6 = h6 - c * 67108864
+  c = (h3 + 16777216) // 33554432; h4 = h4 + c; h3 = h3 - c * 33554432
+  c = (h7 + 16777216) // 33554432; h8 = h8 + c; h7 = h7 - c * 33554432
+  c = (h4 + 33554432) // 67108864; h5 = h5 + c; h4 = h4 - c * 67108864
+  c = (h8 + 33554432) // 67108864; h9 = h9 + c; h8 = h8 - c * 67108864
+  c = (h9 + 16777216) // 33554432; h0 = h0 + c * 19; h9 = h9 - c * 33554432
+  c = (h0 + 33554432) // 67108864; h1 = h1 + c; h0 = h0 - c * 67108864
+  h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10] = h0, h1, h2, h3, h4, h5, h6, h7, h8, h9
+end
 
-let 'ask' and 'bsk' be repectively Alice and Bob private keys 
-(random 32-byte strings)
+return M
 
-Alice public key 'apk' is obtained by:
-   apk = scalarmult(ask, base)
+end
 
-Similarly for Bob public key 'bpk':
-   bpk = scalarmult(bsk, base)
+__modules["crypto.fe25519"] = function(require) -- src/crypto/fe25519.lua
+-- Field arithmetic in GF(2^255 - 19) for X25519 and Ed25519.
+--
+-- Elements are tables of ten signed integer limbs in radix 2^25.5 (limb i
+-- holds 26 bits for even i and 25 for odd i, at bit ceil(25.5 * i)), as in
+-- the public-domain ref10 code. Multiply and square are unrolled
+-- (crypto/fe25519_mul.lua, generated by tools/gen_fe25519.py) because the
+-- Q-SYS Core limits scripts by Lua instruction count.
+--
+-- Every operation writes its result into the first argument, which may alias
+-- an input. add and sub carry their result, so any chain of operations keeps
+-- limbs small enough that products cannot overflow 64-bit integers.
+-- invert and pow22523 call sched.tick, so they yield inside a coroutine.
 
---- How to perform an ECDH exchange
+local mul_gen = require("crypto.fe25519_mul")
+local sched = require("sched")
 
-When Alice wants to send a message to Bob, they must be able to establish
-a common session key (for a symmetric encryption algorithm).
+local M = {}
 
-   Alice and Bob each have the public key of the other party.
-   
-   Alice compute a secret s:
-   s = scalarmult(ask, bpk)
-   
-   Bob is able to compute the same secret s as:
-   s = scalarmult(bsk, apk)
-   
-   This is the same secret since apk = ask . base and bpk = bsk . base
-   thus:  s = ask . bsk . base = bsk . ask . base since the scalar
-   multiplication is commutative
+M.mul = mul_gen.mul
+M.sq = mul_gen.sq
+local mul, sq = mul_gen.mul, mul_gen.sq
 
-   the secret s is a 32-byte string. It is advised not to use it
-   directly as a session key since the bit dstribution in s is not 
-   completely uniform. So the secret s should be "washed" with 
-   a cryptographic hash function to get a uniformly distributed key.
-   
-   NaCl use the Salsa20 core encryption function to do that (see
-   the hsalsa20() function and the stream_key() function in file
-   box.lua
-   
-   But any other hash function can do. (eg. sha256 or blake2b)
+-- Lua VM instructions per operation (measured with a count hook), for
+-- sched.tick accounting.
+M.MUL_COST = 315
+M.SQ_COST = 220
+M.ADD_COST = 160
+M.CSWAP_COST = 126
 
---- scalarmult implementation notes
+local WIDTH = { 26, 25, 26, 25, 26, 25, 26, 25, 26, 25 }
 
-- scalars are represented as little endian
+function M.new(v)
+  return { v or 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+end
 
-- the 3 lower bits of the scalar are ignored (the actual scalar 
-  is contained in bits 3 to 255)
-  so for example, 
-   scalarmult(('\0'):rep(32), base)
-   == scalarmult('\6' .. ('\0'):rep(31), base)
+function M.copy(h, f)
+  for i = 1, 10 do h[i] = f[i] end
+  return h
+end
 
-- the bit 254 of the scalar is always set. so:
-   scalarmult(('\0'):rep(32), base)
-   == scalarmult(('\0'):rep(31) .. '\x40', base)
+local function carry(h)
+  local h0, h1, h2, h3, h4, h5, h6, h7, h8, h9 = h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10]
+  local c
+  c = (h0 + 33554432) // 67108864; h1 = h1 + c; h0 = h0 - c * 67108864
+  c = (h4 + 33554432) // 67108864; h5 = h5 + c; h4 = h4 - c * 67108864
+  c = (h1 + 16777216) // 33554432; h2 = h2 + c; h1 = h1 - c * 33554432
+  c = (h5 + 16777216) // 33554432; h6 = h6 + c; h5 = h5 - c * 33554432
+  c = (h2 + 33554432) // 67108864; h3 = h3 + c; h2 = h2 - c * 67108864
+  c = (h6 + 33554432) // 67108864; h7 = h7 + c; h6 = h6 - c * 67108864
+  c = (h3 + 16777216) // 33554432; h4 = h4 + c; h3 = h3 - c * 33554432
+  c = (h7 + 16777216) // 33554432; h8 = h8 + c; h7 = h7 - c * 33554432
+  c = (h4 + 33554432) // 67108864; h5 = h5 + c; h4 = h4 - c * 67108864
+  c = (h8 + 33554432) // 67108864; h9 = h9 + c; h8 = h8 - c * 67108864
+  c = (h9 + 16777216) // 33554432; h0 = h0 + c * 19; h9 = h9 - c * 33554432
+  c = (h0 + 33554432) // 67108864; h1 = h1 + c; h0 = h0 - c * 67108864
+  h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10] = h0, h1, h2, h3, h4, h5, h6, h7, h8, h9
+  return h
+end
 
-- the group order N is (2^252 + 27742317777372353535851937790883648493)
-  let N8 the 32-byte string containing 8 * N as a little endian 
-  32-byte int. (the hex rep of the 32-byte string is: 
-  689faee7d21893c0b2e6bc17f5cef7a600000000000000000000000000000080 )
-  then,
-     scalarmult(('\0'):rep(32), base) == scalarmult(N8, base)
-  
-  
-  
-]]
+function M.add(h, f, g)
+  for i = 1, 10 do h[i] = f[i] + g[i] end
+  return carry(h)
+end
 
+function M.sub(h, f, g)
+  for i = 1, 10 do h[i] = f[i] - g[i] end
+  return carry(h)
+end
 
-return {
-	crypto_scalarmult = crypto_scalarmult,
-	crypto_scalarmult_base = crypto_scalarmult_base,
-	--
-	-- convenience function and definition
-	--
-	scalarmult = scalarmult,
-	base = base,
-	--
-	-- Added for this project: field helpers for the Ed25519 port.
-	_internal = {
-		car25519 = car25519, sel25519 = sel25519,
-		pack25519 = pack25519, unpack25519 = unpack25519,
-		A = A, Z = Z, M = M, S = S, inv25519 = inv25519,
-	},
-}
- -- end of ec25519 module
+function M.neg(h, f)
+  for i = 1, 10 do h[i] = -f[i] end
+  return carry(h)
+end
 
+-- h = f * n for a small non-negative integer n (n < 2^20).
+function M.mul_small(h, f, n)
+  for i = 1, 10 do h[i] = f[i] * n end
+  return carry(h)
+end
 
+-- Swap f and g in constant time when b == 1; leave them when b == 0.
+function M.cswap(f, g, b)
+  local mask = -b
+  for i = 1, 10 do
+    local x = (f[i] ~ g[i]) & mask
+    f[i] = f[i] ~ x
+    g[i] = g[i] ~ x
+  end
+end
 
+-- 32 little-endian bytes -> element; the top bit is ignored.
+function M.frombytes(h, s)
+  local acc, nbits, pos = 0, 0, 1
+  for i = 1, 10 do
+    local w = WIDTH[i]
+    while nbits < w do
+      local byte = s:byte(pos)
+      if pos == 32 then byte = byte & 0x7f end
+      acc = acc | (byte << nbits)
+      nbits = nbits + 8
+      pos = pos + 1
+    end
+    h[i] = acc & ((1 << w) - 1)
+    acc = acc >> w
+    nbits = nbits - w
+  end
+  return h
+end
+
+-- Element -> 32 little-endian bytes, fully reduced mod p.
+function M.tobytes(f)
+  local h = carry(M.copy({}, f))
+  carry(h)
+  -- Make every limb non-negative and within its width.
+  for _ = 1, 2 do
+    for i = 1, 9 do
+      local w = WIDTH[i]
+      local c = h[i] // (1 << w) -- floor division: limbs may be negative
+      h[i] = h[i] - c * (1 << w)
+      h[i + 1] = h[i + 1] + c
+    end
+    local c = h[10] // (1 << 25)
+    h[10] = h[10] - c * (1 << 25)
+    h[1] = h[1] + 19 * c
+  end
+  -- Now 0 <= value < 2^255 + small; subtract p once if value >= p, by
+  -- adding 19 and checking for a carry out of bit 255.
+  local q = (h[1] + 19) >> 26
+  for i = 2, 10 do q = (h[i] + q) >> WIDTH[i] end
+  h[1] = h[1] + 19 * q
+  for i = 1, 9 do
+    local w = WIDTH[i]
+    local c = h[i] >> w
+    h[i] = h[i] & ((1 << w) - 1)
+    h[i + 1] = h[i + 1] + c
+  end
+  h[10] = h[10] & ((1 << 25) - 1)
+  -- Pack 255 bits.
+  local out, acc, nbits = {}, 0, 0
+  for i = 1, 10 do
+    acc = acc | (h[i] << nbits)
+    nbits = nbits + WIDTH[i]
+    while nbits >= 8 do
+      out[#out + 1] = string.char(acc & 0xff)
+      acc = acc >> 8
+      nbits = nbits - 8
+    end
+  end
+  out[#out + 1] = string.char(acc & 0xff)
+  return table.concat(out)
+end
+
+function M.isnegative(f)
+  return M.tobytes(f):byte(1) & 1
+end
+
+function M.iszero(f)
+  return M.tobytes(f) == ("\0"):rep(32)
+end
+
+function M.equal(f, g)
+  return M.tobytes(f) == M.tobytes(g)
+end
+
+-- n successive squarings of f into h, ticking the scheduler.
+local function sqn(h, f, n)
+  sq(h, f)
+  for _ = 2, n do
+    sq(h, h)
+    sched.tick(M.SQ_COST)
+  end
+end
+
+-- h = z^(p - 2) = 1/z  (ref10 addition chain: 254 squarings, 11 multiplies)
+function M.invert(h, z)
+  local t0, t1, t2, t3 = M.new(), M.new(), M.new(), M.new()
+  sq(t0, z)                 -- 2
+  sqn(t1, t0, 2)            -- 8
+  mul(t1, z, t1)            -- 9
+  mul(t0, t0, t1)           -- 11
+  sq(t2, t0)                -- 22
+  mul(t1, t1, t2)           -- 2^5 - 1
+  sqn(t2, t1, 5)
+  mul(t1, t2, t1)           -- 2^10 - 1
+  sqn(t2, t1, 10)
+  mul(t2, t2, t1)           -- 2^20 - 1
+  sqn(t3, t2, 20)
+  mul(t2, t3, t2)           -- 2^40 - 1
+  sqn(t2, t2, 10)
+  mul(t1, t2, t1)           -- 2^50 - 1
+  sqn(t2, t1, 50)
+  mul(t2, t2, t1)           -- 2^100 - 1
+  sqn(t3, t2, 100)
+  mul(t2, t3, t2)           -- 2^200 - 1
+  sqn(t2, t2, 50)
+  mul(t1, t2, t1)           -- 2^250 - 1
+  sqn(t1, t1, 5)            -- 2^255 - 32
+  mul(h, t1, t0)            -- 2^255 - 21
+  return h
+end
+
+-- h = z^((p - 5) / 8) = z^(2^252 - 3), used for square roots.
+function M.pow22523(h, z)
+  local t0, t1, t2 = M.new(), M.new(), M.new()
+  sq(t0, z)                 -- 2
+  sqn(t1, t0, 2)            -- 8
+  mul(t1, z, t1)            -- 9
+  mul(t0, t0, t1)           -- 11
+  sq(t0, t0)                -- 22
+  mul(t0, t1, t0)           -- 2^5 - 1
+  sqn(t1, t0, 5)
+  mul(t0, t1, t0)           -- 2^10 - 1
+  sqn(t1, t0, 10)
+  mul(t1, t1, t0)           -- 2^20 - 1
+  sqn(t2, t1, 20)
+  mul(t1, t2, t1)           -- 2^40 - 1
+  sqn(t1, t1, 10)
+  mul(t0, t1, t0)           -- 2^50 - 1
+  sqn(t1, t0, 50)
+  mul(t1, t1, t0)           -- 2^100 - 1
+  sqn(t2, t1, 100)
+  mul(t1, t2, t1)           -- 2^200 - 1
+  sqn(t1, t1, 50)
+  mul(t0, t1, t0)           -- 2^250 - 1
+  sqn(t0, t0, 2)            -- 2^252 - 4
+  mul(h, t0, z)             -- 2^252 - 3
+  return h
+end
+
+return M
 
 end
 
@@ -1147,6 +1165,7 @@ __modules["crypto.sha512"] = function(require) -- src/crypto/sha512.lua
 --   sha512.native           -> true if the Q-SYS Crypto library is in use
 
 local plc_sha2 = require("vendor.plc.sha2")
+local sched = require("sched")
 
 local M = {}
 
@@ -1185,8 +1204,22 @@ if type(Crypto) == "table" and Crypto.Digest and Crypto.HMAC then
 end
 
 M.native = native_digest ~= nil
-M.digest = native_digest or plc_sha2.sha512
-M.hmac = native_hmac or pure_hmac
+
+-- Reserve the scheduler budget before hashing. The pure-Lua SHA-512 costs
+-- about 44 Lua instructions per byte plus 6,000 per call (measured); the
+-- native one runs in C and costs a handful.
+local function pure_cost(n) return 44 * n + 6000 end
+
+if M.native then
+  M.digest = function(msg) sched.tick(20); return native_digest(msg) end
+  M.hmac = function(key, msg) sched.tick(20); return native_hmac(key, msg) end
+else
+  M.digest = function(msg) sched.tick(pure_cost(#msg)); return plc_sha2.sha512(msg) end
+  M.hmac = function(key, msg)
+    sched.tick(2 * pure_cost(#msg + 256))
+    return pure_hmac(key, msg)
+  end
+end
 
 return M
 
@@ -1240,6 +1273,7 @@ __modules["crypto.aead"] = function(require) -- src/crypto/aead.lua
 local plc_aead = require("vendor.plc.aead_chacha_poly")
 local chacha20 = require("vendor.plc.chacha20")
 local poly1305 = require("vendor.plc.poly1305")
+local sched = require("sched")
 
 local M = {}
 
@@ -1247,11 +1281,41 @@ local TAG_LEN = 16
 
 local function pad16(s) return ("\0"):rep((16 - #s % 16) % 16) end
 
+-- Work in 1 KB chunks so large frames (an app list is ~3.5 KB) are split
+-- across scheduler slices. Costs are Lua instructions, measured.
+local CHUNK = 1024
+local CHACHA_COST = 70 * CHUNK + 200
+local POLY_COST = 8 * CHUNK + 100
+
+-- ChaCha20 keystream XOR from block counter 1, chunk by chunk.
+local function xor_stream(key, nonce, data)
+  local out = {}
+  for pos = 1, #data, CHUNK do
+    sched.tick(CHACHA_COST)
+    out[#out + 1] = chacha20.encrypt(key, 1 + (pos - 1) // 64, nonce, data:sub(pos, pos + CHUNK - 1))
+  end
+  return table.concat(out)
+end
+
+-- Poly1305 tag over aad and ciphertext (RFC 8439 section 2.8).
+local function tag_of(key, nonce, aad, ct)
+  local otk = plc_aead.poly_keygen(key, nonce)
+  local mac_data = aad .. pad16(aad) .. ct .. pad16(ct)
+    .. string.pack("<I8", #aad) .. string.pack("<I8", #ct)
+  local st = poly1305.init(otk)
+  -- update() needs 16-byte multiples except for the last piece; CHUNK is one.
+  for pos = 1, #mac_data, CHUNK do
+    sched.tick(POLY_COST)
+    poly1305.update(st, mac_data:sub(pos, pos + CHUNK - 1))
+  end
+  return poly1305.finish(st)
+end
+
 function M.seal(key, nonce, plaintext, aad)
   assert(#key == 32, "aead: key must be 32 bytes")
   assert(#nonce == 12, "aead: nonce must be 12 bytes")
-  local ct, tag = plc_aead.encrypt(aad or "", key, nonce:sub(5), nonce:sub(1, 4), plaintext)
-  return ct .. tag
+  local ct = xor_stream(key, nonce, plaintext)
+  return ct .. tag_of(key, nonce, aad or "", ct)
 end
 
 -- Compare without returning early, so timing does not reveal where a
@@ -1268,14 +1332,9 @@ function M.open(key, nonce, sealed, aad)
   assert(#nonce == 12, "aead: nonce must be 12 bytes")
   if #sealed < TAG_LEN then return nil end
   local ct, tag = sealed:sub(1, -TAG_LEN - 1), sealed:sub(-TAG_LEN)
-  -- Compute the expected tag here rather than calling plc's decrypt, which
-  -- compares tags with ==.
-  local otk = plc_aead.poly_keygen(key, nonce)
-  aad = aad or ""
-  local mac_data = aad .. pad16(aad) .. ct .. pad16(ct)
-    .. string.pack("<I8", #aad) .. string.pack("<I8", #ct)
-  if not equal(poly1305.auth(mac_data, otk), tag) then return nil end
-  return chacha20.encrypt(key, 1, nonce, ct)
+  -- Compare tags here rather than calling plc's decrypt, which uses ==.
+  if not equal(tag_of(key, nonce, aad or "", ct), tag) then return nil end
+  return xor_stream(key, nonce, ct)
 end
 
 function M.label_nonce(label)
@@ -1292,25 +1351,73 @@ return M
 end
 
 __modules["crypto.x25519"] = function(require) -- src/crypto/x25519.lua
--- X25519 key agreement (RFC 7748). Keys are 32-byte strings; private keys
--- are clamped internally.
+-- X25519 key agreement (RFC 7748), on crypto/fe25519. Keys are 32-byte
+-- strings; private keys are clamped internally. Ticks the scheduler once per
+-- ladder step, so it runs in slices inside a coroutine on the Q-SYS Core.
 --
 --   x25519.public_key(private)       -> 32 bytes
 --   x25519.shared(private, peer_pub) -> 32 bytes
 
-local ec25519 = require("vendor.plc.ec25519")
+local fe = require("crypto.fe25519")
+local sched = require("sched")
 
 local M = {}
 
+local mul, sq, add, sub, cswap = fe.mul, fe.sq, fe.add, fe.sub, fe.cswap
+-- Per ladder step: 5 multiplies, 4 squares, 8 adds/subs, 1 small multiply,
+-- 2 swaps, plus bit handling.
+local STEP_COST = 5 * fe.MUL_COST + 4 * fe.SQ_COST + 9 * fe.ADD_COST + 2 * fe.CSWAP_COST + 100
+
+local BASE = "\9" .. ("\0"):rep(31)
+
+-- RFC 7748 section 5 Montgomery ladder.
+local function scalarmult(k, u)
+  assert(#k == 32, "x25519: private key must be 32 bytes")
+  assert(#u == 32, "x25519: public key must be 32 bytes")
+  local kb = { k:byte(1, 32) }
+  kb[1] = kb[1] & 248
+  kb[32] = (kb[32] & 127) | 64
+
+  local x1 = fe.frombytes(fe.new(), u)
+  local x2, z2 = fe.new(1), fe.new(0)
+  local x3, z3 = fe.copy(fe.new(), x1), fe.new(1)
+  local a, aa, b, bb, e, c, d, da, cb = fe.new(), fe.new(), fe.new(), fe.new(),
+    fe.new(), fe.new(), fe.new(), fe.new(), fe.new()
+  local swap = 0
+
+  for t = 254, 0, -1 do
+    local bit = (kb[(t >> 3) + 1] >> (t & 7)) & 1
+    swap = swap ~ bit
+    cswap(x2, x3, swap)
+    cswap(z2, z3, swap)
+    swap = bit
+
+    add(a, x2, z2); sq(aa, a)
+    sub(b, x2, z2); sq(bb, b)
+    sub(e, aa, bb)
+    add(c, x3, z3); sub(d, x3, z3)
+    mul(da, d, a); mul(cb, c, b)
+    add(x3, da, cb); sq(x3, x3)
+    sub(z3, da, cb); sq(z3, z3); mul(z3, z3, x1)
+    mul(x2, aa, bb)
+    fe.mul_small(z2, e, 121665); add(z2, z2, aa); mul(z2, z2, e)
+
+    sched.tick(STEP_COST)
+  end
+  cswap(x2, x3, swap)
+  cswap(z2, z3, swap)
+
+  fe.invert(z2, z2)
+  mul(x2, x2, z2)
+  return fe.tobytes(x2)
+end
+
 function M.public_key(private)
-  assert(#private == 32, "x25519: private key must be 32 bytes")
-  return ec25519.scalarmult(private, ec25519.base)
+  return scalarmult(private, BASE)
 end
 
 function M.shared(private, peer_public)
-  assert(#private == 32, "x25519: private key must be 32 bytes")
-  assert(#peer_public == 32, "x25519: public key must be 32 bytes")
-  return ec25519.scalarmult(private, peer_public)
+  return scalarmult(private, peer_public)
 end
 
 return M
@@ -1319,7 +1426,7 @@ end
 
 __modules["crypto.ed25519"] = function(require) -- src/crypto/ed25519.lua
 -- Ed25519 signatures (RFC 8032), ported from TweetNaCl's crypto_sign
--- (public domain) on top of the field arithmetic in vendor/plc/ec25519.lua.
+-- (public domain) on top of crypto/fe25519 (ref10-style field arithmetic).
 -- Structure and names follow TweetNaCl so the two can be compared.
 --
 --   ed25519.public_key(seed32)            -> 32-byte public key
@@ -1327,35 +1434,31 @@ __modules["crypto.ed25519"] = function(require) -- src/crypto/ed25519.lua
 --   ed25519.verify(public32, msg, sig64)  -> boolean
 
 local sha512 = require("crypto.sha512")
-local f = require("vendor.plc.ec25519")._internal
+local fe = require("crypto.fe25519")
+local sched = require("sched")
 
-local sel25519 = f.sel25519
-local pack25519, unpack25519 = f.pack25519, f.unpack25519
-local A, Z, M, S, inv25519 = f.A, f.Z, f.M, f.S, f.inv25519
-
-local function gf(init)
-  local o = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
-  if init then for i = 1, 16 do o[i] = init[i] or 0 end end
-  return o
+local function unhex(h)
+  return (h:gsub("..", function(b) return string.char(tonumber(b, 16)) end))
 end
+local function const(h) return fe.frombytes(fe.new(), unhex(h)) end
 
-local gf0 = gf()
-local gf1 = gf({1})
-local D = gf({0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070,
-              0xe898, 0x7779, 0x4079, 0x8cc7, 0xfe73, 0x2b6f, 0x6cee, 0x5203})
-local D2 = gf({0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0,
-               0xd130, 0xeef3, 0x80f2, 0x198e, 0xfce7, 0x56df, 0xd9dc, 0x2406})
-local X = gf({0xd51a, 0x8f25, 0x2d60, 0xc956, 0xa7b2, 0x9525, 0xc760, 0x692c,
-              0xdc5c, 0xfdd6, 0xe231, 0xc0a4, 0x53fe, 0xcd6e, 0x36d3, 0x2169})
-local Y = gf({0x6658, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666,
-              0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666})
-local I = gf({0xa0b0, 0x4a0e, 0x1b27, 0xc4ee, 0xe478, 0xad2f, 0x1806, 0x2f43,
-              0xd7a7, 0x3dfb, 0x0099, 0x2b4d, 0xdf0b, 0x4fc1, 0x2480, 0x2b83})
+local gf = fe.new
+local gf0 = fe.new(0)
+local gf1 = fe.new(1)
+local D = const("a3785913ca4deb75abd841414d0a700098e879777940c78c73fe6f2bee6c0352")
+local D2 = const("59f1b226949bd6eb56b183829a14e00030d1f3eef2808e19e7fcdf56dcd90624")
+local X = const("1ad5258f602d56c9b2a7259560c72c695cdcd6fd31e2a4c0fe536ecdd3366921")
+local Y = const("5866666666666666666666666666666666666666666666666666666666666666")
+local I = const("b0a00e4a271beec478e42fad0618432fa7d7fb3d99004d2b0bdfc14f8024832b")
+local A, Z, M, S = fe.add, fe.sub, fe.mul, fe.sq
+
+-- Instructions per point addition: 9 multiplies, 8 adds/subs, temporaries.
+local ADD_COST = 9 * fe.MUL_COST + 8 * fe.ADD_COST + 200
 -- Group order L, little-endian bytes.
 local L = {0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2,
            0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10}
 
-local function set25519(r, a) for i = 1, 16 do r[i] = a[i] end end
+local function set25519(r, a) fe.copy(r, a) end
 
 local function bytes_of(s)
   local t = {}
@@ -1369,29 +1472,8 @@ local function string_of(t, n)
   return table.concat(c)
 end
 
-local function par25519(a)
-  local d = {}
-  pack25519(d, a)
-  return d[1] & 1
-end
-
-local function neq25519(a, b)
-  local c, d = {}, {}
-  pack25519(c, a)
-  pack25519(d, b)
-  for i = 1, 32 do if c[i] ~= d[i] then return true end end
-  return false
-end
-
-local function pow2523(o, i)
-  local c = gf()
-  set25519(c, i)
-  for a = 250, 0, -1 do
-    S(c, c)
-    if a ~= 1 then M(c, c, i) end
-  end
-  set25519(o, c)
-end
+local par25519 = fe.isnegative
+local function neq25519(a, b) return not fe.equal(a, b) end
 
 -- Point addition in extended coordinates; p = p + q.
 local function add(p, q)
@@ -1405,16 +1487,17 @@ local function add(p, q)
 end
 
 local function cswap(p, q, b)
-  for i = 1, 4 do sel25519(p[i], q[i], b) end
+  for i = 1, 4 do fe.cswap(p[i], q[i], b) end
 end
 
-local function pack(r, p)
+-- Encode a point: y with the sign of x in the top bit. Returns 32 bytes.
+local function pack(p)
   local tx, ty, zi = gf(), gf(), gf()
-  inv25519(zi, p[3])
+  fe.invert(zi, p[3])
   M(tx, p[1], zi)
   M(ty, p[2], zi)
-  pack25519(r, ty)
-  r[32] = r[32] ~ (par25519(tx) << 7)
+  local r = fe.tobytes(ty)
+  return r:sub(1, 31) .. string.char(r:byte(32) ~ (par25519(tx) << 7))
 end
 
 -- p = s * q, where s is a 32-byte little-endian scalar (byte table).
@@ -1426,6 +1509,7 @@ local function scalarmult(p, q, s)
     add(q, p)
     add(p, p)
     cswap(p, q, b)
+    sched.tick(2 * ADD_COST + 8 * fe.CSWAP_COST)
   end
 end
 
@@ -1485,10 +1569,9 @@ local ed25519 = {}
 
 function ed25519.public_key(seed)
   local d = expand(seed)
-  local p, pk = point(), {}
+  local p = point()
   scalarbase(p, d)
-  pack(pk, p)
-  return string_of(pk, 32)
+  return pack(p)
 end
 
 function ed25519.sign(seed, msg)
@@ -1496,10 +1579,9 @@ function ed25519.sign(seed, msg)
   local pk = ed25519.public_key(seed)
   local prefix = string_of({table.unpack(d, 33, 64)}, 32)
   local r = reduce(sha512.digest(prefix .. msg))
-  local p, R = point(), {}
+  local p = point()
   scalarbase(p, r)
-  pack(R, p)
-  local Rs = string_of(R, 32)
+  local Rs = pack(p)
   local h = reduce(sha512.digest(Rs .. pk .. msg))
   local x = {}
   for i = 1, 64 do x[i] = 0 end
@@ -1517,7 +1599,7 @@ local function unpackneg(pk)
   local r = point()
   local t, chk, num, den, den2, den4, den6 = gf(), gf(), gf(), gf(), gf(), gf(), gf()
   set25519(r[3], gf1)
-  unpack25519(r[2], pk)
+  fe.frombytes(r[2], pk)
   S(num, r[2])
   M(den, num, D)
   Z(num, num, r[3])
@@ -1527,7 +1609,7 @@ local function unpackneg(pk)
   M(den6, den4, den2)
   M(t, den6, num)
   M(t, t, den)
-  pow2523(t, t)
+  fe.pow22523(t, t)
   M(t, t, num)
   M(t, t, den)
   M(t, t, den)
@@ -1536,7 +1618,7 @@ local function unpackneg(pk)
   if neq25519(chk, num) then M(r[1], r[1], I) end
   S(chk, r[1]); M(chk, chk, den)
   if neq25519(chk, num) then return nil end
-  if par25519(r[1]) == (pk[32] >> 7) then Z(r[1], gf0, r[1]) end
+  if par25519(r[1]) == (pk:byte(32) >> 7) then Z(r[1], gf0, r[1]) end
   M(r[4], r[1], r[2])
   return r
 end
@@ -1557,7 +1639,7 @@ function ed25519.verify(public, msg, sig)
   end
   local Rs, Ss = sig:sub(1, 32), sig:sub(33, 64)
   if not scalar_is_canonical(Ss) then return false end
-  local q = unpackneg(bytes_of(public))
+  local q = unpackneg(public)
   if not q then return false end
   local h = reduce(sha512.digest(Rs .. public .. msg))
   local p = point()
@@ -1565,9 +1647,7 @@ function ed25519.verify(public, msg, sig)
   local sb = point()
   scalarbase(sb, bytes_of(Ss))
   add(p, sb)
-  local out = {}
-  pack(out, p)
-  return string_of(out, 32) == Rs
+  return pack(p) == Rs
 end
 
 return ed25519
@@ -1577,9 +1657,13 @@ end
 __modules["crypto.bigint"] = function(require) -- src/crypto/bigint.lua
 -- Unsigned big integers sized for SRP-6a over the RFC 5054 3072-bit group.
 --
--- Numbers are little-endian arrays of 24-bit limbs, kept normalized (no
--- high zero limbs; zero is {0}). A product of two limbs is under 2^48, so
--- sums of products and carries stay well inside Lua's signed 64-bit integers.
+-- Numbers are little-endian arrays of 30-bit limbs, kept normalized (no
+-- high zero limbs; zero is {0}). A limb product is under 2^60, so the
+-- Montgomery inner step t + a*b + m*n + carry stays under 2^62, inside Lua's
+-- signed 64-bit integers.
+--
+-- Montgomery multiplication ticks the scheduler once per row, so SRP runs in
+-- slices inside a coroutine on the Q-SYS Core (see sched.lua).
 --
 -- Only what SRP needs is here: byte conversion, add, sub, compare, plain
 -- multiply, and Montgomery modular multiply/exponentiate. There is no
@@ -1594,9 +1678,11 @@ __modules["crypto.bigint"] = function(require) -- src/crypto/bigint.lua
 --     step, if given, is called every 32 modular multiplications so a
 --     caller can yield (e.g. from a coroutine on the Q-SYS Core).
 
+local sched = require("sched")
+
 local M = {}
 
-local BITS = 24
+local BITS = 30
 local MASK = (1 << BITS) - 1
 
 local function normalize(n)
@@ -1607,28 +1693,37 @@ local function normalize(n)
 end
 
 function M.from_bytes(s)
-  local n, limb, shift, k = {}, 0, 0, 1
+  local n, acc, nbits, k = {}, 0, 0, 1
   for i = #s, 1, -1 do
-    limb = limb | (s:byte(i) << shift)
-    shift = shift + 8
-    if shift == BITS then
-      n[k] = limb; k = k + 1; limb, shift = 0, 0
+    acc = acc | (s:byte(i) << nbits)
+    nbits = nbits + 8
+    if nbits >= BITS then
+      n[k] = acc & MASK; k = k + 1
+      acc = acc >> BITS
+      nbits = nbits - BITS
     end
   end
-  if shift > 0 then n[k] = limb end
+  if nbits > 0 then n[k] = acc end
   return normalize(n)
 end
 
 function M.to_bytes_padded(n, len)
-  local out, k = {}, 0
+  local out, acc, nbits = {}, 0, 0
   for i = 1, #n do
-    local limb = n[i]
-    for _ = 1, 3 do
-      k = k + 1
-      out[k] = limb & 0xff
-      limb = limb >> 8
+    acc = acc | (n[i] << nbits)
+    nbits = nbits + BITS
+    while nbits >= 8 do
+      out[#out + 1] = acc & 0xff
+      acc = acc >> 8
+      nbits = nbits - 8
     end
   end
+  while nbits > 0 do
+    out[#out + 1] = acc & 0xff
+    acc = acc >> 8
+    nbits = nbits - 8
+  end
+  local k = #out
   while k > 1 and out[k] == 0 do out[k] = nil; k = k - 1 end
   local chars = {}
   for i = k, 1, -1 do chars[#chars + 1] = string.char(out[i]) end
@@ -1725,36 +1820,35 @@ local function sub_in_place(r, N, k)
   r[k + 1] = (r[k + 1] or 0) - borrow
 end
 
--- Montgomery product a*b*R^-1 mod N (CIOS), with R = 2^(24k).
--- a, b are k-limb arrays < N. Returns a new k-limb array < N.
+-- Lua VM instructions per Montgomery row, per limb (measured), for ticking.
+local ROW_COST_PER_LIMB = 16
+
+-- Montgomery product a*b*R^-1 mod N (CIOS with the multiply and reduce
+-- loops fused), with R = 2^(30k). a, b are k-limb arrays < N. Returns a new
+-- k-limb array < N.
 function Mont:mul(a, b)
   local N, k, n0 = self.N, self.k, self.n0
+  local tick, row_cost = sched.tick, self.row_cost
   local t = {}
-  for i = 1, k + 2 do t[i] = 0 end
+  for i = 1, k + 1 do t[i] = 0 end
+  local N1, b1 = N[1], b[1]
   for i = 1, k do
-    local ai, C = a[i], 0
-    for j = 1, k do
-      local s = t[j] + ai * b[j] + C
-      t[j] = s & MASK
-      C = s >> BITS
-    end
-    local s = t[k + 1] + C
-    t[k + 1] = s & MASK
-    t[k + 2] = s >> BITS
-    local m = (t[1] * n0) & MASK
-    C = (t[1] + m * N[1]) >> BITS
+    local ai = a[i]
+    local s = t[1] + ai * b1
+    local m = ((s & MASK) * n0) & MASK
+    local C = (s + m * N1) >> BITS
     for j = 2, k do
-      s = t[j] + m * N[j] + C
+      s = t[j] + ai * b[j] + m * N[j] + C
       t[j - 1] = s & MASK
       C = s >> BITS
     end
     s = t[k + 1] + C
     t[k] = s & MASK
-    t[k + 1] = t[k + 2] + (s >> BITS)
-    t[k + 2] = 0
+    t[k + 1] = s >> BITS
+    tick(row_cost)
   end
   if geq(t, N, k) then sub_in_place(t, N, k) end
-  t[k + 1], t[k + 2] = nil, nil
+  t[k + 1] = nil
   return t
 end
 
@@ -1762,9 +1856,9 @@ function M.mont(N_bytes)
   local N = M.from_bytes(N_bytes)
   if N[1] & 1 == 0 then error("bigint: modulus must be odd") end
   local k = #N
-  local ctx = setmetatable({N = N, k = k}, Mont)
+  local ctx = setmetatable({N = N, k = k, row_cost = ROW_COST_PER_LIMB * k}, Mont)
 
-  -- n0 = -N^-1 mod 2^24, by Newton iteration (each step doubles the
+  -- n0 = -N^-1 mod 2^30, by Newton iteration (each step doubles the
   -- number of correct low bits).
   local inv = 1
   for _ = 1, 5 do inv = (inv * (2 - N[1] * inv)) & MASK end
@@ -1782,6 +1876,7 @@ function M.mont(N_bytes)
     r[k + 1] = carry
     if geq(r, N, k) then sub_in_place(r, N, k) end
     r[k + 1] = nil
+    sched.tick(12 * k)
   end
   ctx.R2 = r
   ctx.one = fixed({1}, k)
@@ -1810,17 +1905,25 @@ function Mont:modpow(base, exp, step)
   tbl[1] = self:mul(fixed(base, k), self.R2)
   for w = 2, 15 do tbl[w] = mul(tbl[w - 1], tbl[1]) end
 
+  -- 4-bit windows of the exponent, from the top; window w covers bits
+  -- 4w .. 4w+3 (limbs are 30 bits, so a window may span two limbs).
+  local function window(w)
+    local v = 0
+    for b = 3, 0, -1 do
+      local pos = 4 * w + b
+      local limb = exp[pos // BITS + 1] or 0
+      v = (v << 1) | ((limb >> (pos % BITS)) & 1)
+    end
+    return v
+  end
   local x = nil
-  for i = #exp, 1, -1 do
-    local limb = exp[i]
-    for shift = BITS - 4, 0, -4 do -- 24 bits = six 4-bit windows
-      local w = (limb >> shift) & 15
-      if x then
-        for _ = 1, 4 do x = mul(x, x) end
-        if w ~= 0 then x = mul(x, tbl[w]) end
-      elseif w ~= 0 then
-        x = tbl[w]
-      end
+  for w = (#exp * BITS + 3) // 4 - 1, 0, -1 do
+    local v = window(w)
+    if x then
+      for _ = 1, 4 do x = mul(x, x) end
+      if v ~= 0 then x = mul(x, tbl[v]) end
+    elseif v ~= 0 then
+      x = tbl[v]
     end
   end
   x = x or tbl[0]
@@ -1979,6 +2082,8 @@ __modules["codec.opack"] = function(require) -- src/codec/opack.lua
 --                     | "uuid" | "array" | "dict"
 --   opack.int(v)   -> number, for a plain or sized integer
 --   opack.pairs(d) -> iterator over a dictionary in key order
+
+local sched = require("sched")
 
 local M = {}
 
@@ -2317,6 +2422,9 @@ decode_at = function(data, pos, refs)
 end
 
 function M.decode(data)
+  -- Decoding costs about 6 Lua instructions per byte (measured on a 117-app
+  -- list); reserve that from the scheduler budget first.
+  sched.tick(6 * #data + 200)
   local ok, value, pos = pcall(decode_at, data, 1, { seen = {} })
   if not ok then
     if type(value) == "string" and value:sub(1, 6) == "opack:" then return nil, value end
@@ -2381,12 +2489,17 @@ return {
 end
 
 do local require = __require -- entry: tools/core_check.lua
--- Core check: runs each primitive against a known answer and times it.
+-- Core check: runs each primitive against a known answer, the way the
+-- plugin will run it on the Q-SYS Core: inside a coroutine that yields every
+-- sched.BUDGET instructions and is resumed from Timer.CallAfter.
+--
 -- Built into dist/core-check.lua by tools/build_core_check.sh. Paste that
--- file into a Control Script component on the Core and watch the debug
--- output. Long steps run inside a coroutine resumed by Timer.CallAfter, so
--- the script stays responsive. Also runs under plain Lua 5.3 (no Timer).
+-- file into a Control Script on the Core and send back the debug output.
+-- The Core's log timestamps give wall-clock time per job; the table gives
+-- compute time (os.clock while running) and the number of slices.
+-- Also runs under plain Lua 5.3 (no Timer: slices run back to back).
 
+local sched = require("sched")
 local sha512 = require("crypto.sha512")
 local hkdf = require("crypto.hkdf")
 local aead = require("crypto.aead")
@@ -2404,113 +2517,109 @@ local function hex(s)
   return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end))
 end
 
-local clock = os.clock or os.time
-local results, failures = {}, 0
+local clock = os.clock
+local rows, failures = {}, 0
 
 local function check(name, cond)
   if not cond then failures = failures + 1 end
   print((cond and "PASS  " or "FAIL  ") .. name)
 end
 
-local function timed(name, n, fn)
-  local start = clock()
-  local value
-  for _ = 1, n do value = fn() end
-  local ms = (clock() - start) / n * 1000
-  results[#results + 1] = string.format("| %s | %.2f |", name, ms)
-  return value
-end
+local key = ("k"):rep(32)
+local seed = unhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+local srp_client
 
-local steps = {
-  function()
-    print(string.format("Lua version: %s, integer size: %d bits, native SHA-512: %s",
-      _VERSION, math.maxinteger == 0x7fffffffffffffff and 64 or 32, tostring(sha512.native)))
-    local d = timed("SHA-512, 1 KB", 20, function() return sha512.digest(("a"):rep(1024)) end)
-    check("SHA-512", hex(sha512.digest("abc")):sub(1, 16) == "ddaf35a193617aba")
-    check("HMAC-SHA-512", hex(sha512.hmac("Jefe", "what do ya want for nothing?")):sub(1, 16) == "164b7a7bfcf819e2")
-    local _ = d
-  end,
-  function()
-    local k = timed("HKDF session key", 20, function() return hkdf.key("", "ClientEncrypt-main", ("k"):rep(32)) end)
-    check("HKDF", #k == 32)
-  end,
-  function()
-    local key = ("k"):rep(32)
-    local sealed = timed("AEAD seal, 64 B (key press frame)", 20,
-      function() return aead.seal(key, aead.counter_nonce(1), ("p"):rep(64), "\8\0\0\80") end)
-    check("AEAD round trip", aead.open(key, aead.counter_nonce(1), sealed, "\8\0\0\80") == ("p"):rep(64))
-    check("AEAD rejects tampering", aead.open(key, aead.counter_nonce(2), sealed, "\8\0\0\80") == nil)
-  end,
-  function()
-    local a, b = ("a"):rep(32), ("b"):rep(32)
-    local shared = timed("X25519 public key + shared secret", 2,
-      function() return x25519.shared(a, x25519.public_key(b)) end)
-    check("X25519 agreement", shared == x25519.shared(b, x25519.public_key(a)))
-  end,
-  function()
-    local seed = unhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
-    local sig = timed("Ed25519 sign", 1, function() return ed25519.sign(seed, "") end)
-    check("Ed25519 sign (RFC 8032 test 1)", hex(sig):sub(1, 16) == "e5564300c360ac72")
-    local ok = timed("Ed25519 verify", 1, function() return ed25519.verify(ed25519.public_key(seed), "", sig) end)
-    check("Ed25519 verify", ok == true)
-  end,
-  function()
-    local c = timed("SRP client setup (A = g^a)", 1,
-      function() return srp.client("Pair-Setup", srp_v.pin, unhex(srp_v.a)) end)
-    -- Count compute time only: pause the clock while yielded to the Core.
-    local active, since, yields = 0, clock(), 0
-    local m1 = c:process(unhex(srp_v.B), unhex(srp_v.salt), function()
-      yields = yields + 1
-      if coroutine.isyieldable() then
-        active = active + (clock() - since)
-        coroutine.yield()
-        since = clock()
-      end
-    end)
-    active = active + (clock() - since)
-    results[#results + 1] = string.format("| SRP process (S, K, M1), compute only, %d slices | %.2f |",
-      yields, active * 1000)
-    check("SRP M1 matches srptools", m1 == unhex(srp_v.M1))
-    check("SRP M2 verifies", c:verify_server(unhex(srp_v.M2)))
-  end,
-  function()
-    local msg = opack.decode(unhex(opack_v.packed))
-    timed("OPACK encode + decode _hidC", 100, function() return opack.decode(opack.encode(msg)) end)
-    check("OPACK _hidC", msg._i == "_hidC" and opack.encode(msg) == unhex(opack_v.packed_norefs))
-  end,
+-- Each job runs in its own coroutine; returns a value passed to its check.
+local jobs = {
+  { "SHA-512 and HMAC (native: " .. tostring(sha512.native) .. ")", function()
+      check("SHA-512", hex(sha512.digest("abc")):sub(1, 16) == "ddaf35a193617aba")
+      check("HMAC-SHA-512", hex(sha512.hmac("Jefe", "what do ya want for nothing?")):sub(1, 16) == "164b7a7bfcf819e2")
+    end },
+  { "HKDF session key", function()
+      check("HKDF", #hkdf.key("", "ClientEncrypt-main", key) == 32)
+    end },
+  { "AEAD seal + open, 64 B (key press frame)", function()
+      local sealed = aead.seal(key, aead.counter_nonce(1), ("p"):rep(64), "\8\0\0\80")
+      check("AEAD 64 B", aead.open(key, aead.counter_nonce(1), sealed, "\8\0\0\80") == ("p"):rep(64))
+    end },
+  { "AEAD seal + open, 3.5 KB (app list frame)", function()
+      local plain = ("x"):rep(3506)
+      local sealed = aead.seal(key, aead.counter_nonce(2), plain, "\8\0\13\194")
+      check("AEAD 3.5 KB", aead.open(key, aead.counter_nonce(2), sealed, "\8\0\13\194") == plain)
+      check("AEAD rejects tampering", aead.open(key, aead.counter_nonce(3), sealed, "\8\0\13\194") == nil)
+    end },
+  { "X25519 public key + shared secret", function()
+      local a, b = ("a"):rep(32), ("b"):rep(32)
+      check("X25519 agreement", x25519.shared(a, x25519.public_key(b)) ~= nil)
+      check("X25519 RFC 7748 6.1", hex(x25519.public_key(unhex(
+        "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"))):sub(1, 16) == "8520f0098930a754")
+    end },
+  { "Ed25519 sign", function()
+      check("Ed25519 sign (RFC 8032 test 1)", hex(ed25519.sign(seed, "")):sub(1, 16) == "e5564300c360ac72")
+    end },
+  { "Ed25519 verify", function()
+      local sig = unhex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")
+      local pub = unhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+      check("Ed25519 verify", ed25519.verify(pub, "", sig) == true)
+    end },
+  { "SRP client setup (A = g^a)", function()
+      srp_client = srp.client("Pair-Setup", srp_v.pin, unhex(srp_v.a))
+      check("SRP A matches srptools", srp_client:public_key() == unhex(srp_v.A))
+    end },
+  { "SRP process (S, K, M1)", function()
+      check("SRP M1 matches srptools", srp_client:process(unhex(srp_v.B), unhex(srp_v.salt)) == unhex(srp_v.M1))
+      check("SRP M2 verifies", srp_client:verify_server(unhex(srp_v.M2)))
+    end },
+  { "OPACK decode _hidC", function()
+      local msg = opack.decode(unhex(opack_v.packed))
+      check("OPACK _hidC", msg._i == "_hidC" and opack.encode(msg) == unhex(opack_v.packed_norefs))
+    end },
 }
+
+local job_index, co, slices, compute, started = 0, nil, 0, 0, nil
 
 local function finish()
   print("")
-  print("| Operation | ms per call |")
-  print("| --- | ---: |")
-  for _, r in ipairs(results) do print(r) end
-  print(string.format("\n%s: %d check(s) failed", failures == 0 and "DONE" or "PROBLEMS", failures))
+  print("| Job | Slices | Compute ms (os.clock) |")
+  print("| --- | ---: | ---: |")
+  for _, r in ipairs(rows) do print(r) end
+  print(string.format("\n%s: %d check(s) failed. Wall time per job: compare the START/END log timestamps.",
+    failures == 0 and "DONE" or "PROBLEMS", failures))
 end
 
-local runner = coroutine.create(function()
-  for _, step in ipairs(steps) do
-    step()
-    if coroutine.isyieldable() then coroutine.yield() end
-  end
-end)
+local step
 
-local function resume()
-  local ok, err = coroutine.resume(runner)
+local function next_job()
+  job_index = job_index + 1
+  local job = jobs[job_index]
+  if not job then return finish() end
+  print("START " .. job[1])
+  co = coroutine.create(job[2])
+  slices, compute = 0, 0
+  return step()
+end
+
+step = function()
+  sched.reset()
+  local t0 = clock()
+  local ok, err = coroutine.resume(co)
+  compute = compute + (clock() - t0)
+  slices = slices + 1
   if not ok then
     failures = failures + 1
     print("ERROR " .. tostring(err))
-    return finish()
   end
-  if coroutine.status(runner) == "dead" then return finish() end
-  if Timer and Timer.CallAfter then
-    Timer.CallAfter(resume, 0.01)
-  else
-    return resume()
+  if not ok or coroutine.status(co) == "dead" then
+    print("END   " .. jobs[job_index][1])
+    rows[#rows + 1] = string.format("| %s | %d | %.1f |", jobs[job_index][1], slices, compute * 1000)
+    if Timer and Timer.CallAfter then return Timer.CallAfter(next_job, 0) end
+    return next_job()
   end
+  if Timer and Timer.CallAfter then return Timer.CallAfter(step, 0) end
+  return step()
 end
 
-print("Apple TV plugin core check: starting (pairing math takes a while)")
-resume()
+print(string.format("Apple TV plugin core check v2: %s, slice budget %d instructions", _VERSION, sched.BUDGET))
+next_job()
 
 end

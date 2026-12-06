@@ -202,6 +202,41 @@ Once pair-verify succeeds, every frame is an encrypted OPACK message, and remote
 
 **Power.** Wake (13) is a HID key. Sleep (12) is not exposed in the plugin, because Apple TVs are commissioned to never sleep. How to read power state back is an open question for phase 0. The fallback is to treat "connected and responding" as on.
 
+## Core execution cap
+
+Measured Dec 6, 2026 on a Core Nano with `tools/core_probe.lua`. A script that runs about **200,000 Lua VM instructions** without returning to the event loop is stopped with "Max execution limits exceeded". The cap counts instructions, not time: a light loop and a heavy loop both stopped near 200,000 instructions, after 4.7 ms and 12.8 ms. The count restarts on every Timer callback, including a coroutine resumed from one. The error can be caught by `pcall` and `coroutine.resume`.
+
+So every long computation runs in a coroutine that yields through `sched.tick` (`src/sched.lua`) before a slice reaches 100,000 instructions, and is resumed with `Timer.CallAfter(resume, 0)`. Hot loops report their measured cost per unit of work. `t.capped` in the tests enforces a simulated 200,000-instruction cap and checks that no slice goes over 150,000.
+
+To fit the cap at a usable speed, the field arithmetic for X25519 and Ed25519 was rewritten in ref10's radix-2^25.5 form with an unrolled, generated multiply (`tools/gen_fe25519.py`). That is about 10× fewer instructions than the TweetNaCl 16-limb form. The SRP big integers moved to 30-bit limbs with a fused Montgomery loop, about 2.3× fewer.
+
+| Operation | Instructions before | After | Slices of ≤100k |
+| --- | ---: | ---: | ---: |
+| X25519 public key + shared secret | 24 M | 2.4 M | ~24 |
+| Ed25519 sign | 40 M | 5 M | ~53 |
+| Ed25519 verify | 40 M | 5 M | ~53 |
+| SRP client setup + process | 876 M | 375 M | ~3,900 |
+
+Connect therefore needs about 130 slices and pairing about 3,900. Wall time on the Core depends on how soon `Timer.CallAfter(f, 0)` resumes; `dist/core-check.lua` measures it.
+
+On a PC the Core was about 6–7× slower per instruction for pure-Lua work than a 2.1 GHz Xeon. The native `Crypto.Digest` and `Crypto.HMAC` work with SHA-512 on the Core.
+
+## Phase 0 capture (tvOS 27.2.1, Apple TV 4K A2737)
+
+Captured Dec 6, 2026 with pyatv 0.18.0 (with srptools 1.0.1; pyatv 0.18.0 breaks with srptools 2.0).
+
+- Companion is advertised over mDNS on a random high port (53371 on the test unit), so discovery is required.
+- Pair-setup with PIN, pair-verify, and the encrypted session all work as pyatv's source describes.
+- Session startup sequence that works: `_systemInfo` (request), `_touchStart`, `_sessionStart` with `_srvT: com.apple.tvremoteservices` and a random 32-bit `_sid`, `TVRCSessionStart` with `ProtocolVersionKey: "1.2"`, `_tiStart`, then `_interest` events with `_regEvents: ["_iMC"]`.
+- `_hidC` press (`_hBtS: 1`) and release (`_hBtS: 2`) for Up (1) and Select (6) are acknowledged.
+- `FetchAttentionState` still answers on tvOS 27: `{state: 3}` (awake). pyatv also subscribes to `SystemStatus` and `TVSystemStatus`.
+- `FetchLaunchableApplicationsEvent` returns a dictionary of bundle ID → app name (117 apps, about 3.5 KB encrypted).
+- `_mcc` 5 (get volume) returns `_vol` as a 32-bit float (OPACK tag 0x35).
+- The Apple TV sends OPACK back-references (`0xA0+n`, `0xC1 nn`), and they resolve correctly with pyatv's decoder numbering, which `codec/opack.lua` follows.
+- Responses carry `_t: 3`, the request's `_x`, and `_rT`. Errors carry `_em` (message), `_ec` (code) and `_ed` (domain).
+
+The raw log contains the user's Apple ID and account identifiers and is not stored in the repository.
+
 ## Phase 1–2 results
 
 Built Dec 4–6, 2026, in pure Lua 5.3 with no Q-SYS calls. Run every test with `lua5.3 tests/run.lua` (set `SLOW=1` to add the 1,000-iteration X25519 check).
@@ -297,12 +332,13 @@ Waking from deep sleep is unreliable over IP. An existing [RTI Apple TV driver](
 - [x] Session AAD is the 4-byte header. The nonce layout was wrong in the first draft and is now corrected: counter first, then zeros.
 - [x] HKDF salt and info strings for session keys: empty salt, `ClientEncrypt-main` / `ServerEncrypt-main` (`companion/protocol.py`)
 - [x] Pairing nonces `PS-Msg05/06` and `PV-Msg02/03`, with 4 zero bytes first (`auth/hap_srp.py`)
-- [ ] Exact `_systemInfo`, `_sessionStart` and `_interest` payloads
+- [x] Exact `_systemInfo`, `_sessionStart` and `_interest` payloads (phase 0 capture)
 - [x] HID codes 1–19 and media-control codes (1 play, 2 pause, 3 next, 4 previous, 5/6 get/set volume, 7 skip, 8–11 fast-forward and rewind) (`companion/api.py`)
-- [ ] How to read power state. pyatv sends `FetchAttentionState` (which newer tvOS may no longer answer) and subscribes to `SystemStatus` / `TVSystemStatus` events: 1 asleep, 2 screensaver, 3 awake. Confirm on tvOS 27.
-- [ ] Companion still pairs and works on tvOS 27.2.1 (Apple TV 4K A2737); phase 0
-- [ ] OPACK back-reference numbering in messages the Apple TV sends; phase 0 capture
-- [ ] `Crypto.Digest` / `Crypto.HMAC` accept SHA-512 on the Core. `crypto/sha512.lua` self-tests the native calls at load and falls back to pure Lua, so a wrong guess only costs speed.
+- [x] How to read power state: `FetchAttentionState` answers on tvOS 27.2.1 (`state` 1 asleep, 2 screensaver, 3 awake); also subscribe to `SystemStatus` / `TVSystemStatus` events.
+- [x] Companion still pairs and works on tvOS 27.2.1 (Apple TV 4K A2737); phase 0 capture
+- [x] OPACK back-reference numbering: the Apple TV's references resolve with pyatv's decoder rules (phase 0 capture)
+- [x] `Crypto.Digest` / `Crypto.HMAC` accept SHA-512 on the Core (Core Nano, Dec 6, 2026)
+- [ ] Wall time per slice on the Core (`Timer.CallAfter(f, 0)` latency), which sets real pairing and connect times; `dist/core-check.lua` v2
 - [ ] UdpSocket can send to the mDNS multicast address and receive the replies
 - [ ] Which folder Lua can write files to on the Core
 - [x] Licenses: plc MIT, TweetNaCl public domain, pyatv and srptools MIT (reference only). Credits in `NOTICE.md`. lua-bint is not used.

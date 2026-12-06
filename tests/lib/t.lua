@@ -71,7 +71,7 @@ function t.capped(fn, ...)
     debug.sethook(co)
     slices = slices + 1
     if count > largest then largest = count end
-    if not ok then error(result, 2) end
+    if not ok then error(tostring(result) .. "\n" .. debug.traceback(co), 2) end
     if coroutine.status(co) == "dead" then return result, slices, largest end
   end
 end

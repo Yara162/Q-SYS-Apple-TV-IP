@@ -75,3 +75,11 @@ end)
 t.test("modmul with small operands", function()
   t.eq(bigint.to_bytes(ctx:modmul(B"07", B"06")), H"2a")
 end)
+
+t.test("Montgomery setup and modpow fit the Core's execution cap", function()
+  local c2, s1, l1 = t.capped(bigint.mont, N)
+  local v = vectors[13]
+  local r, s2, l2 = t.capped(function() return c2:modpow(B(v.a), B(v.b)) end)
+  t.eq(hex_of(r, 384), v.r)
+  t.ok(l1 < 150000 and l2 < 150000, "largest slices " .. l1 .. ", " .. l2)
+end)

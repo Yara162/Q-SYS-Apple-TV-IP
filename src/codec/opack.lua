@@ -27,6 +27,8 @@
 --   opack.int(v)   -> number, for a plain or sized integer
 --   opack.pairs(d) -> iterator over a dictionary in key order
 
+local sched = require("sched")
+
 local M = {}
 
 local NullMT = { __name = "opack.null", __tostring = function() return "opack.null" end }
@@ -364,6 +366,9 @@ decode_at = function(data, pos, refs)
 end
 
 function M.decode(data)
+  -- Decoding costs about 6 Lua instructions per byte (measured on a 117-app
+  -- list); reserve that from the scheduler budget first.
+  sched.tick(6 * #data + 200)
   local ok, value, pos = pcall(decode_at, data, 1, { seen = {} })
   if not ok then
     if type(value) == "string" and value:sub(1, 6) == "opack:" then return nil, value end

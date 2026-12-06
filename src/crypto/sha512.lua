@@ -9,6 +9,7 @@
 --   sha512.native           -> true if the Q-SYS Crypto library is in use
 
 local plc_sha2 = require("vendor.plc.sha2")
+local sched = require("sched")
 
 local M = {}
 
@@ -47,7 +48,21 @@ if type(Crypto) == "table" and Crypto.Digest and Crypto.HMAC then
 end
 
 M.native = native_digest ~= nil
-M.digest = native_digest or plc_sha2.sha512
-M.hmac = native_hmac or pure_hmac
+
+-- Reserve the scheduler budget before hashing. The pure-Lua SHA-512 costs
+-- about 44 Lua instructions per byte plus 6,000 per call (measured); the
+-- native one runs in C and costs a handful.
+local function pure_cost(n) return 44 * n + 6000 end
+
+if M.native then
+  M.digest = function(msg) sched.tick(20); return native_digest(msg) end
+  M.hmac = function(key, msg) sched.tick(20); return native_hmac(key, msg) end
+else
+  M.digest = function(msg) sched.tick(pure_cost(#msg)); return plc_sha2.sha512(msg) end
+  M.hmac = function(key, msg)
+    sched.tick(2 * pure_cost(#msg + 256))
+    return pure_hmac(key, msg)
+  end
+end
 
 return M
