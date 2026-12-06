@@ -18,7 +18,7 @@ The plugin has no Sleep button for this reason. If someone puts the Apple TV to 
 ## Adding the plugin
 
 1. Copy `AppleTV-IP.qplug` to your Q-SYS plugins folder (`Documents\QSC\Q-Sys Designer\Plugins`), then restart Designer.
-2. Drag **Apple TV IP Control** (folder "Apple TV") from Schematic Elements into the design. Use one plugin per Apple TV.
+2. Drag **Apple TV IP** (folder "Smart Spaces WI") from Schematic Elements into the design. Use one plugin per Apple TV.
 3. Set either **Device name** or **IP address**:
    - **Device name:** the Apple TV's name as shown in Settings > General > About > Name (for example "Living Room Apple TV"). The plugin finds it on the network by that name.
    - **IP address:** use this if you prefer, or if discovery does not work across your network. Leave Device name blank.

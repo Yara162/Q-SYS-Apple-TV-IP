@@ -1,30 +1,53 @@
--- Apple TV IP control for Q-SYS: plugin definition (what Designer reads).
--- The runtime code follows in the built .qplug inside `if Controls then`.
--- Source and documentation: https://github.com/Yara162/Q-SYS-Apple-TV-IP
+-- Apple TV IP Control for Q-SYS
+-- Controls an Apple TV over the network with Apple's Companion protocol (the protocol the iPhone's
+-- Apple TV Remote uses): PIN pairing from the plugin, then the remote's keys. Runs entirely on the
+-- Core; no bridge PC, IR emitter or extra hardware.
+--
+-- PAGES: Control (status, discovery, pairing, remote keys), About.
+-- DISCOVERY: by Apple TV name over mDNS, or by IP address.
+-- PAIRING: press Pair, type the PIN shown on the TV. Credentials are kept in the plugin and in
+--   media/AppleTV-IP/ on the Core, so they survive a redeploy.
+-- SCOPE: no Sleep button (commission Apple TVs to never sleep), no AirPlay, no Siri audio.
+--
+-- Made by YZ at the SmartSpaces programming department. Provided as-is, without warranty.
+-- Copyright (c) 2026 YZ, SmartSpaces. MIT License: see LICENSE, or the plugin's About page.
+-- Includes Pure Lua Crypto by Phil Leblanc (MIT; licence text at the end of this file) and code
+-- after TweetNaCl and ref10 (public domain). Protocol details from pyatv (MIT).
+-- Tested on a Core Nano with an Apple TV 4K (A2737) on tvOS 27.2.1.
+-- Source: https://github.com/Yara162/Q-SYS-Apple-TV-IP
 
 PluginInfo = {
-  Name = "Apple TV~Apple TV IP Control",
-  Version = "0.1.1",
-  BuildVersion = "0.1.1.0",
-  Id = "6f3c2a71-5e0b-4d8e-9a54-2b7c1f0e9d31",
-  Description = "Controls an Apple TV over the network (Apple's Companion protocol): PIN pairing, remote keys. No bridge PC or IR needed.",
+  Name = "Smart Spaces WI~Apple TV IP",
+  Version = "1.0.0",
+  BuildVersion = "1.0.0.0",
+  -- No version in the Id: Designer matches placed instances to the installed plugin by Id, so a
+  -- stable Id lets a new version update a design in place instead of needing a re-drag.
+  Id = "smartspaces.appletv-ip",
+  Description = "Apple TV control over the network (Companion protocol): PIN pairing from the panel, remote keys, status. No bridge or IR needed. MIT License.",
+  Author = "Smart Spaces WI",
+  Manufacturer = "Apple",
   ShowDebug = true,
-  Author = "Q-SYS-Apple-TV-IP contributors",
 }
 
-local Colors = {
-  White = { 255, 255, 255 },
-  Black = { 0, 0, 0 },
-  Panel = { 236, 236, 236 },
-  Dark = { 60, 60, 60 },
+local UI = {
+  Panel   = { 40, 40, 40 },
+  Stroke  = { 20, 20, 20 },
+  Title   = { 235, 235, 235 },
+  Readout = { 200, 200, 200 },
+  Dim     = { 160, 160, 160 },
+  Btn     = { 70, 110, 150 },
+  Outline = { 95, 95, 95 },
+  Text    = { 235, 235, 235 },
 }
+
+local PAGES = { "Control", "About" }
 
 function GetColor(props)
-  return { 102, 102, 102 }
+  return { 40, 40, 40 }
 end
 
 function GetPrettyName(props)
-  return "Apple TV IP Control " .. PluginInfo.Version
+  return "Apple TV IP " .. PluginInfo.Version
 end
 
 function GetProperties()
@@ -38,7 +61,9 @@ function RectifyProperties(props)
 end
 
 function GetPages(props)
-  return { { name = "Control" } }
+  local pages = {}
+  for _, name in ipairs(PAGES) do pages[#pages + 1] = { name = name } end
+  return pages
 end
 
 local REMOTE_KEYS = { "Up", "Down", "Left", "Right", "Select", "Menu", "Home", "PlayPause" }
@@ -60,45 +85,121 @@ function GetControls(props)
   return ctls
 end
 
-function GetControlLayout(props)
+------------------------------------------------------------------ layout helpers
+
+local function background(graphics, w, h)
+  table.insert(graphics, {
+    Type = "GroupBox", Position = { 0, 0 }, Size = { w, h },
+    Fill = UI.Panel, CornerRadius = 0, StrokeColor = UI.Stroke, StrokeWidth = 1,
+  })
+end
+
+local function title(graphics, text, pad, w)
+  table.insert(graphics, {
+    Type = "Label", Text = text, Position = { pad, 6 }, Size = { w - 2 * pad, 20 },
+    Color = UI.Title, FontSize = 13, IsBold = true, HTextAlign = "Center",
+  })
+end
+
+local function label(graphics, text, x, y, w)
+  table.insert(graphics, {
+    Type = "Label", Text = text, Position = { x, y }, Size = { w, 18 },
+    Color = UI.Dim, FontSize = 10, IsBold = true, HTextAlign = "Right",
+  })
+end
+
+local function field(layout, name, pretty, x, y, w)
+  layout[name] = { PrettyName = pretty, Style = "Text", Position = { x, y }, Size = { w, 18 },
+    Color = UI.Text, FontSize = 11, HTextAlign = "Left" }
+end
+
+local function button(layout, name, pretty, legend, x, y, w, h)
+  layout[name] = { PrettyName = pretty, Style = "Button", Legend = legend, Position = { x, y }, Size = { w, h },
+    Color = UI.Btn, FontSize = 11 }
+end
+
+local function controlLayout()
   local layout, graphics = {}, {}
+  local w, pad = 400, 8
+  background(graphics, w, 430)
+  title(graphics, "APPLE TV", pad, w)
 
-  local function label(text, x, y, w)
-    table.insert(graphics, { Type = "Text", Text = text, Position = { x, y }, Size = { w or 90, 18 },
-      FontSize = 12, HTextAlign = "Right", Color = Colors.Black })
-  end
+  label(graphics, "Status", pad, 34, 90)
+  layout["Status"] = { PrettyName = "Status", Style = "Text", Position = { 105, 34 }, Size = { 240, 18 } }
+  layout["Connected"] = { PrettyName = "Connected", Style = "Led", Position = { 355, 34 }, Size = { 18, 18 } }
+  label(graphics, "Device name", pad, 59, 90)
+  field(layout, "DeviceName", "Device Name", 105, 59, 270)
+  label(graphics, "IP address", pad, 84, 90)
+  field(layout, "IPAddress", "IP Address", 105, 84, 270)
 
-  table.insert(graphics, { Type = "GroupBox", Text = "Apple TV", Fill = Colors.Panel, CornerRadius = 8,
-    StrokeColor = Colors.Dark, StrokeWidth = 1, Position = { 0, 0 }, Size = { 400, 430 }, HTextAlign = "Left" })
+  label(graphics, "Pairing", pad, 114, 90)
+  button(layout, "Pair", "Pairing~Pair", "Pair", 105, 112, 70, 22)
+  label(graphics, "PIN", 175, 114, 40)
+  field(layout, "PIN", "Pairing~PIN", 220, 114, 60)
+  button(layout, "Unpair", "Pairing~Unpair", "Unpair", 305, 112, 70, 22)
+  label(graphics, "Credentials", pad, 144, 90)
+  field(layout, "Credentials", "Pairing~Credentials", 105, 144, 270)
 
-  -- Connection
-  label("Status", 10, 30)
-  layout["Status"] = { PrettyName = "Status", Style = "Text", Position = { 105, 30 }, Size = { 230, 18 } }
-  layout["Connected"] = { PrettyName = "Connected", Style = "Led", Position = { 345, 30 }, Size = { 18, 18 } }
-  label("Device name", 10, 55)
-  layout["DeviceName"] = { PrettyName = "Device Name", Style = "Text", Position = { 105, 55 }, Size = { 270, 18 } }
-  label("IP address", 10, 80)
-  layout["IPAddress"] = { PrettyName = "IP Address", Style = "Text", Position = { 105, 80 }, Size = { 270, 18 } }
-
-  -- Pairing
-  label("Pairing", 10, 110)
-  layout["Pair"] = { PrettyName = "Pairing~Pair", Style = "Button", Legend = "Pair", Position = { 105, 110 }, Size = { 70, 22 } }
-  label("PIN", 175, 112, 40)
-  layout["PIN"] = { PrettyName = "Pairing~PIN", Style = "Text", Position = { 220, 112 }, Size = { 60, 18 } }
-  layout["Unpair"] = { PrettyName = "Pairing~Unpair", Style = "Button", Legend = "Unpair", Position = { 305, 110 }, Size = { 70, 22 } }
-  label("Credentials", 10, 140)
-  layout["Credentials"] = { PrettyName = "Pairing~Credentials", Style = "Text", Position = { 105, 140 }, Size = { 270, 18 } }
-
-  -- Remote
-  local cx, cy, b = 160, 200, 60
-  layout["Up"] = { PrettyName = "Remote~Up", Style = "Button", Legend = "Up", Position = { cx, cy }, Size = { b, 40 } }
-  layout["Left"] = { PrettyName = "Remote~Left", Style = "Button", Legend = "Left", Position = { cx - b - 5, cy + 45 }, Size = { b, 40 } }
-  layout["Select"] = { PrettyName = "Remote~Select", Style = "Button", Legend = "OK", Position = { cx, cy + 45 }, Size = { b, 40 } }
-  layout["Right"] = { PrettyName = "Remote~Right", Style = "Button", Legend = "Right", Position = { cx + b + 5, cy + 45 }, Size = { b, 40 } }
-  layout["Down"] = { PrettyName = "Remote~Down", Style = "Button", Legend = "Down", Position = { cx, cy + 90 }, Size = { b, 40 } }
-  layout["Menu"] = { PrettyName = "Remote~Menu", Style = "Button", Legend = "Menu", Position = { 40, 360 }, Size = { 90, 40 } }
-  layout["Home"] = { PrettyName = "Remote~Home", Style = "Button", Legend = "Home", Position = { 155, 360 }, Size = { 90, 40 } }
-  layout["PlayPause"] = { PrettyName = "Remote~Play/Pause", Style = "Button", Legend = "Play/Pause", Position = { 270, 360 }, Size = { 90, 40 } }
-
+  local cx, cy, b = 170, 190, 60
+  button(layout, "Up", "Remote~Up", "Up", cx, cy, b, 40)
+  button(layout, "Left", "Remote~Left", "Left", cx - b - 5, cy + 45, b, 40)
+  button(layout, "Select", "Remote~Select", "OK", cx, cy + 45, b, 40)
+  button(layout, "Right", "Remote~Right", "Right", cx + b + 5, cy + 45, b, 40)
+  button(layout, "Down", "Remote~Down", "Down", cx, cy + 90, b, 40)
+  button(layout, "Menu", "Remote~Menu", "Menu", 40, 360, 100, 40)
+  button(layout, "Home", "Remote~Home", "Home", 150, 360, 100, 40)
+  button(layout, "PlayPause", "Remote~Play/Pause", "Play/Pause", 260, 360, 100, 40)
   return layout, graphics
+end
+
+-- The SmartSpaces logo on a white card (PNG, base64), filled in by tools/build_qplug.sh from
+-- assets/smartspaces-logo-card.png.
+ABOUT_LOGO = ABOUT_LOGO or ""
+
+local function aboutLayout()
+  local layout, graphics = {}, {}
+  local pad, panel_w = 8, 520
+  background(graphics, panel_w, 1)
+  title(graphics, "APPLE TV IP FOR Q-SYS", pad, panel_w)
+  local logo_w, logo_h = 232, 116
+  if ABOUT_LOGO ~= "" then
+    table.insert(graphics, {
+      Type = "Image", Image = ABOUT_LOGO,
+      Position = { math.floor((panel_w - logo_w) / 2), 36 }, Size = { logo_w, logo_h },
+    })
+  end
+  local lines = {
+    { "Version " .. PluginInfo.Version, true },
+    { "Made by YZ at the SmartSpaces programming department.", false },
+    { "", false },
+    { "Provided as-is, without warranty of any kind.", false },
+    { "MIT License: free to use, change and share, as long as the", false },
+    { "copyright notice and licence text stay with it.", false },
+    { "Copyright (c) 2026 YZ, SmartSpaces", false },
+    { "", false },
+    { "github.com/Yara162/Q-SYS-Apple-TV-IP", false },
+    { "", false },
+    { "Includes Pure Lua Crypto by Phil Leblanc (MIT) and code after", false },
+    { "TweetNaCl and ref10 (public domain). Protocol details from pyatv.", false },
+    { "", false },
+    { "Apple TV is a trademark of Apple Inc. This plugin is not made,", false },
+    { "endorsed or supported by Apple.", false },
+  }
+  local y = 36 + logo_h + 14
+  for _, line in ipairs(lines) do
+    table.insert(graphics, {
+      Type = "Label", Text = line[1], Position = { pad, y }, Size = { panel_w - 2 * pad, 16 },
+      Color = line[2] and UI.Title or UI.Readout, FontSize = line[2] and 12 or 10, IsBold = line[2],
+      HTextAlign = "Center",
+    })
+    y = y + 18
+  end
+  graphics[1].Size = { panel_w, y + pad }
+  return layout, graphics
+end
+
+function GetControlLayout(props)
+  local page_index = props and props["page_index"] and props["page_index"].Value or 1
+  if PAGES[page_index] == "About" then return aboutLayout() end
+  return controlLayout()
 end

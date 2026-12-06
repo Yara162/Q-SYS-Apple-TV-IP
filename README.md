@@ -3,11 +3,15 @@ A Q-SYS control plugin for Apple TV's over the network.
 
 See the [build plan](docs/BUILD_PLAN.md) for scope, protocol notes, the crypto layer and the phased roadmap, and the [setup guide](docs/SETUP.md) for commissioning each Apple TV.
 
+## Install
+
+Copy `dist/AppleTV-IP.qplug` to `Documents\QSC\Q-Sys Designer\Plugins` (or double-click it), restart Designer, then drag **Apple TV IP** from the **Smart Spaces WI** folder. Setup, pairing and the status messages are in [docs/SETUP.md](docs/SETUP.md).
+
 ## Status
 
-First loadable plugin: `dist/AppleTV-IP.qplug` (version 0.1.0). It finds an Apple TV on the network, pairs with the PIN shown on the TV, connects, shows status, and sends Up, Down, Left, Right, Select, Menu, Home and Play/Pause. Setup and pairing steps are in [docs/SETUP.md](docs/SETUP.md).
+Version 1.0.0: `dist/AppleTV-IP.qplug`. It finds an Apple TV on the network, pairs with the PIN shown on the TV, connects, shows status, and sends Up, Down, Left, Right, Select, Menu, Home and Play/Pause. Setup and pairing steps are in [docs/SETUP.md](docs/SETUP.md).
 
-Tested so far: every crypto primitive on a Core Nano (connect about 0.4 s, pairing about 12.5 s), the encrypted session against frames captured from an Apple TV 4K on tvOS 27.2.1, and the whole plugin end to end against a fake Apple TV built on pyatv's server-side code. Not yet tested on a real Core talking to a real Apple TV.
+Tested on a Core Nano with an Apple TV 4K (A2737) on tvOS 27.2.1: discovery, PIN pairing (about 12 s), reconnecting after a redeploy (about 0.5 s), every remote key, Pair and Unpair. Also covered by unit tests, an end-to-end test against a fake Apple TV built on pyatv's server-side code, and session tests against frames captured from that Apple TV.
 
 Still to come: volume, app list and launch, hold-to-repeat, and the robustness work in phase 7 of the build plan.
 
@@ -53,4 +57,10 @@ Source layout:
 | `tools/` | Vector generator, bundler, Core check |
 | `dist/` | Built single-file scripts for the Core |
 
-Third-party credits are in [NOTICE.md](NOTICE.md).
+
+
+## License
+
+MIT, copyright (c) 2026 YZ, SmartSpaces. Free to use, change and share, as long as the copyright notice and licence text stay with it. See [LICENSE](LICENSE). Third-party code and references are listed in [NOTICE.md](NOTICE.md).
+
+Apple TV is a trademark of Apple Inc. This plugin is not made, endorsed or supported by Apple.

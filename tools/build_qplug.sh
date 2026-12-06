@@ -30,12 +30,24 @@ lua5.3 tools/bundle.lua "$TMP" src/plugin/main.lua \
   companion.pairing=src/companion/pairing.lua \
   companion.session=src/companion/session.lua \
   plugin.controller=src/plugin/controller.lua > /dev/null
+LOGO=$(base64 -w0 assets/smartspaces-logo-card.png)
 {
-  cat src/plugin/definition.lua
+  # The definition, with the About page's logo embedded.
+  LOGO="$LOGO" lua5.3 -e '
+    local f = assert(io.open("src/plugin/definition.lua", "rb"))
+    local s = f:read("a"); f:close()
+    local line = "ABOUT_LOGO = ABOUT_LOGO or \"\""
+    local i, j = s:find(line, 1, true)
+    assert(i, "ABOUT_LOGO placeholder not found")
+    io.write(s:sub(1, i - 1), "ABOUT_LOGO = \"", os.getenv("LOGO"), "\"", s:sub(j + 1))'
   echo ""
   echo "if Controls then"
   cat "$TMP"
   echo "end"
+  echo ""
+  echo "--[[ Pure Lua Crypto (https://github.com/philanc/plc), bundled above in vendor.plc.*:"
+  sed 's/\]\]/] ]/g' src/vendor/plc/LICENSE
+  echo "]]"
 } > dist/AppleTV-IP.qplug
 rm -f "$TMP"
 echo "wrote dist/AppleTV-IP.qplug ($(wc -c < dist/AppleTV-IP.qplug) bytes)"
