@@ -249,6 +249,21 @@ def gen_tlv8():
 # ---------------------------------------------------------------- OPACK
 
 
+class _NoRefs(list):
+    """An object list that never matches, so pyatv's packer emits no
+    back-references (0xA0-0xC4)."""
+
+    def __contains__(self, item):
+        return False
+
+    def append(self, item):
+        pass
+
+
+def pack_without_refs(value) -> bytes:
+    return opack._pack(value, _NoRefs())  # pylint: disable=protected-access
+
+
 def gen_opack():
     # (python value, Lua expression building the same value). In Lua: O = opack,
     # B(hex) = opack.bytes(unhex(hex)), D{...} = ordered dict from {k, v} pairs.
@@ -285,9 +300,11 @@ def gen_opack():
         ({"a": "repeated", "b": "repeated"}, 'D{ { "a", "repeated" }, { "b", "repeated" } }'),
         ([], "O.array{}"), ({}, "D{}"),
     ]
-    out = [{"value_lua": "function(O, B, D, U) return " + lua + " end", "packed": opack.pack(py)}
+    out = [{"value_lua": "function(O, B, D, U) return " + lua + " end",
+            "packed": opack.pack(py), "packed_norefs": pack_without_refs(py)}
            for py, lua in cases]
-    write("opack", out, "value_lua builds the value; packed is pyatv opack.pack output")
+    write("opack", out, "value_lua builds the value; packed is pyatv opack.pack output; "
+          "packed_norefs is the same with back-references disabled")
 
 
 def main():
