@@ -1,0 +1,4262 @@
+-- Apple TV IP control for Q-SYS: plugin definition (what Designer reads).
+-- The runtime code follows in the built .qplug inside `if Controls then`.
+-- Source and documentation: https://github.com/Yara162/Q-SYS-Apple-TV-IP
+
+PluginInfo = {
+  Name = "Apple TV~Apple TV IP Control",
+  Version = "0.1.0",
+  BuildVersion = "0.1.0.0",
+  Id = "6f3c2a71-5e0b-4d8e-9a54-2b7c1f0e9d31",
+  Description = "Controls an Apple TV over the network (Apple's Companion protocol): PIN pairing, remote keys. No bridge PC or IR needed.",
+  ShowDebug = true,
+  Author = "Q-SYS-Apple-TV-IP contributors",
+}
+
+local Colors = {
+  White = { 255, 255, 255 },
+  Black = { 0, 0, 0 },
+  Panel = { 236, 236, 236 },
+  Dark = { 60, 60, 60 },
+}
+
+function GetColor(props)
+  return { 102, 102, 102 }
+end
+
+function GetPrettyName(props)
+  return "Apple TV IP Control " .. PluginInfo.Version
+end
+
+function GetProperties()
+  return {
+    { Name = "Debug Output", Type = "enum", Choices = { "Off", "On" }, Value = "Off" },
+  }
+end
+
+function RectifyProperties(props)
+  return props
+end
+
+function GetPages(props)
+  return { { name = "Control" } }
+end
+
+local REMOTE_KEYS = { "Up", "Down", "Left", "Right", "Select", "Menu", "Home", "PlayPause" }
+
+function GetControls(props)
+  local ctls = {
+    { Name = "Status", ControlType = "Indicator", IndicatorType = "Status", PinStyle = "Output", UserPin = true, Count = 1 },
+    { Name = "Connected", ControlType = "Indicator", IndicatorType = "Led", PinStyle = "Output", UserPin = true, Count = 1 },
+    { Name = "DeviceName", ControlType = "Text", PinStyle = "Both", UserPin = true, Count = 1 },
+    { Name = "IPAddress", ControlType = "Text", PinStyle = "Both", UserPin = true, Count = 1 },
+    { Name = "Pair", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 },
+    { Name = "PIN", ControlType = "Text", PinStyle = "Input", UserPin = true, Count = 1 },
+    { Name = "Unpair", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 },
+    { Name = "Credentials", ControlType = "Text", PinStyle = "Both", UserPin = true, Count = 1 },
+  }
+  for _, key in ipairs(REMOTE_KEYS) do
+    ctls[#ctls + 1] = { Name = key, ControlType = "Button", ButtonType = "Momentary", PinStyle = "Input", UserPin = true, Count = 1 }
+  end
+  return ctls
+end
+
+function GetControlLayout(props)
+  local layout, graphics = {}, {}
+
+  local function label(text, x, y, w)
+    table.insert(graphics, { Type = "Text", Text = text, Position = { x, y }, Size = { w or 90, 18 },
+      FontSize = 12, HTextAlign = "Right", Color = Colors.Black })
+  end
+
+  table.insert(graphics, { Type = "GroupBox", Text = "Apple TV", Fill = Colors.Panel, CornerRadius = 8,
+    StrokeColor = Colors.Dark, StrokeWidth = 1, Position = { 0, 0 }, Size = { 400, 430 }, HTextAlign = "Left" })
+
+  -- Connection
+  label("Status", 10, 30)
+  layout["Status"] = { PrettyName = "Status", Style = "Text", Position = { 105, 30 }, Size = { 230, 18 } }
+  layout["Connected"] = { PrettyName = "Connected", Style = "Led", Position = { 345, 30 }, Size = { 18, 18 } }
+  label("Device name", 10, 55)
+  layout["DeviceName"] = { PrettyName = "Device Name", Style = "Text", Position = { 105, 55 }, Size = { 270, 18 } }
+  label("IP address", 10, 80)
+  layout["IPAddress"] = { PrettyName = "IP Address", Style = "Text", Position = { 105, 80 }, Size = { 270, 18 } }
+
+  -- Pairing
+  label("Pairing", 10, 110)
+  layout["Pair"] = { PrettyName = "Pairing~Pair", Style = "Button", Legend = "Pair", Position = { 105, 110 }, Size = { 70, 22 } }
+  label("PIN", 175, 112, 40)
+  layout["PIN"] = { PrettyName = "Pairing~PIN", Style = "Text", Position = { 220, 112 }, Size = { 60, 18 } }
+  layout["Unpair"] = { PrettyName = "Pairing~Unpair", Style = "Button", Legend = "Unpair", Position = { 305, 110 }, Size = { 70, 22 } }
+  label("Credentials", 10, 140)
+  layout["Credentials"] = { PrettyName = "Pairing~Credentials", Style = "Text", Position = { 105, 140 }, Size = { 270, 18 } }
+
+  -- Remote
+  local cx, cy, b = 160, 200, 60
+  layout["Up"] = { PrettyName = "Remote~Up", Style = "Button", Legend = "Up", Position = { cx, cy }, Size = { b, 40 } }
+  layout["Left"] = { PrettyName = "Remote~Left", Style = "Button", Legend = "Left", Position = { cx - b - 5, cy + 45 }, Size = { b, 40 } }
+  layout["Select"] = { PrettyName = "Remote~Select", Style = "Button", Legend = "OK", Position = { cx, cy + 45 }, Size = { b, 40 } }
+  layout["Right"] = { PrettyName = "Remote~Right", Style = "Button", Legend = "Right", Position = { cx + b + 5, cy + 45 }, Size = { b, 40 } }
+  layout["Down"] = { PrettyName = "Remote~Down", Style = "Button", Legend = "Down", Position = { cx, cy + 90 }, Size = { b, 40 } }
+  layout["Menu"] = { PrettyName = "Remote~Menu", Style = "Button", Legend = "Menu", Position = { 40, 360 }, Size = { 90, 40 } }
+  layout["Home"] = { PrettyName = "Remote~Home", Style = "Button", Legend = "Home", Position = { 155, 360 }, Size = { 90, 40 } }
+  layout["PlayPause"] = { PrettyName = "Remote~Play/Pause", Style = "Button", Legend = "Play/Pause", Position = { 270, 360 }, Size = { 90, 40 } }
+
+  return layout, graphics
+end
+
+if Controls then
+-- Generated by tools/bundle.lua. Do not edit; edit the sources in src/.
+local __modules, __loaded = {}, {}
+local function __require(name)
+  if __loaded[name] == nil then
+    local loader = __modules[name]
+    if not loader then error("bundled module not found: " .. name, 2) end
+    __loaded[name] = loader(__require) or true
+  end
+  return __loaded[name]
+end
+
+__modules["task"] = function(require) -- src/task.lua
+-- Resumable tasks for the Q-SYS Core's execution cap.
+--
+-- The Core stops a script after about 200,000 Lua VM instructions in one
+-- timer callback ("Max execution limits exceeded"). The count is kept per
+-- Lua thread and set from C, so a long-lived coroutine keeps accumulating
+-- across resumes and dies too. Long computations are therefore written as
+-- tasks: objects that keep their own state and do a bounded amount of work
+-- per call. A driver calls task:run(budget) from successive timer callbacks.
+--
+-- Costs are Lua VM instructions, measured with a count hook on a PC (the Core
+-- runs the same Lua 5.3 bytecode).
+--
+--   t:run(budget) -> used, done     run units until the next would exceed
+--                                   budget (at least one unit when called
+--                                   with the full task.BUDGET)
+--   t.result                        the value, once done
+--
+--   task.loop(n, body, cost)        body(i) for i = 1..n, each costing cost
+--   task.seq(steps)                 run steps in order. A step is a function
+--                                   (or {function, cost}) called with the
+--                                   previous step's value; it returns a value
+--                                   or a task, which is run before moving on.
+--   task.value(v)                   a finished task holding v
+--   task.new(run)                   a custom task from run(self, budget)
+--   task.is_task(x)
+--   task.sync(t)                    run to completion now; returns t.result
+--   task.drive(t, on_done, budget)  on the Core: run over Timer.CallAfter
+
+local task = {}
+
+task.BUDGET = 100000
+
+-- Default cost of a plain function step in task.seq.
+local STEP_COST = 1000
+
+local TaskMT = {}
+TaskMT.__index = TaskMT
+
+function task.is_task(x)
+  return getmetatable(x) == TaskMT
+end
+
+local function new(run)
+  return setmetatable({ run = run }, TaskMT)
+end
+
+-- A custom task: run(self, budget) -> used, done; set self.result when done.
+task.new = new
+
+-- May a unit costing cost run, with used spent of budget? Always when it
+-- fits. A unit too big to fit still runs when nothing has been spent in this
+-- timer callback (budget is the full task.BUDGET and used is 0), so every
+-- task makes progress; never when an enclosing task has already spent part
+-- of the callback, or the callback could run past the Core's cap.
+function task.fits(used, cost, budget)
+  return used + cost <= budget or (used == 0 and budget >= task.BUDGET)
+end
+
+function task.value(v)
+  local t = new(function() return 0, true end)
+  t.result = v
+  return t
+end
+
+function task.loop(n, body, cost)
+  local i = 1
+  return new(function(_, budget)
+    local used = 0
+    while i <= n do
+      if not task.fits(used, cost, budget) then return used, false end
+      body(i)
+      used = used + cost
+      i = i + 1
+    end
+    return used, true
+  end)
+end
+
+function task.seq(steps)
+  local i, current, value = 1, nil, nil
+  local t
+  t = new(function(_, budget)
+    local used = 0
+    while i <= #steps do
+      if current then
+        local u, done = current:run(budget - used)
+        used = used + u
+        if not done then return used, false end
+        value = current.result
+        current = nil
+        i = i + 1
+      else
+        local step, cost = steps[i], STEP_COST
+        if type(step) == "table" then step, cost = step[1], step[2] end
+        if not task.fits(used, cost, budget) then return used, false end
+        local r = step(value)
+        used = used + cost
+        if task.is_task(r) then
+          current = r
+        else
+          value = r
+          i = i + 1
+        end
+      end
+    end
+    t.result = value
+    return used, true
+  end)
+  return t
+end
+
+function task.sync(t)
+  local done
+  repeat
+    local _
+    _, done = t:run(math.maxinteger)
+  until done
+  return t.result
+end
+
+-- Run t on the Q-SYS Core, one budget per timer callback; then on_done(result).
+-- on_error(message) is called if a step raises an error.
+function task.drive(t, on_done, budget, on_error)
+  budget = budget or task.BUDGET
+  local function step()
+    local ok, used_or_err, done = pcall(t.run, t, budget)
+    if not ok then
+      if on_error then return on_error(used_or_err) end
+      error(used_or_err)
+    end
+    if done then return on_done(t.result) end
+    Timer.CallAfter(step, 0)
+  end
+  Timer.CallAfter(step, 0)
+end
+
+return task
+
+end
+
+__modules["runtime.random"] = function(require) -- src/runtime/random.lua
+-- Secure random bytes. On the Q-SYS Core this uses Crypto.GetRandomBytes,
+-- whose output format the docs do not state: a binary result of the right
+-- length is used as is, a hex result of twice the length is decoded, and
+-- anything else is an error (never a silent weak fallback). On a PC it reads
+-- /dev/urandom. Tests can inject a source with random.set_source(fn).
+--
+--   random.bytes(n) -> n bytes
+
+local M = {}
+
+local source
+
+local function default_source(n)
+  if type(Crypto) == "table" and Crypto.GetRandomBytes then
+    return Crypto.GetRandomBytes(n)
+  end
+  local f = io.open("/dev/urandom", "rb")
+  if not f then error("random: no secure random source") end
+  local s = f:read(n)
+  f:close()
+  return s
+end
+
+function M.set_source(fn) source = fn end
+
+function M.bytes(n)
+  local s = (source or default_source)(n)
+  if type(s) == "string" and #s == n then return s end
+  if type(s) == "string" and #s == 2 * n and not s:find("[^%x]") then
+    return (s:gsub("..", function(b) return string.char(tonumber(b, 16)) end))
+  end
+  error(string.format("random: source returned %s of length %s for %d bytes",
+    type(s), type(s) == "string" and #s or "?", n))
+end
+
+return M
+
+end
+
+__modules["runtime.worker"] = function(require) -- src/runtime/worker.lua
+-- Serial task worker: runs tasks (see task.lua) one at a time, in the order
+-- submitted, at most one task.BUDGET per timer callback, so the Q-SYS Core's
+-- per-callback instruction cap is never reached. Everything heavy in the
+-- plugin goes through one worker, which also keeps encrypted frames in order.
+--
+--   local w = worker.new(schedule)   schedule(fn): call fn on a later timer
+--                                    callback (Timer.CallAfter(fn, 0))
+--   w:submit(task, on_done, on_error)   on_done(result); on_error(message)
+--   w:clear()                        drop running and queued tasks; their
+--                                    callbacks never fire
+--   w:busy() -> boolean
+
+local task = require("task")
+
+local M = {}
+
+local Worker = {}
+Worker.__index = Worker
+
+function M.new(schedule)
+  return setmetatable({ schedule = schedule, queue = {}, generation = 0, scheduled = false }, Worker)
+end
+
+function Worker:busy()
+  return #self.queue > 0
+end
+
+function Worker:submit(t, on_done, on_error)
+  self.queue[#self.queue + 1] = { task = t, on_done = on_done, on_error = on_error }
+  self:kick()
+end
+
+function Worker:clear()
+  self.queue = {}
+  self.generation = self.generation + 1
+end
+
+function Worker:kick()
+  if self.scheduled or #self.queue == 0 then return end
+  self.scheduled = true
+  local generation = self.generation
+  self.schedule(function()
+    self.scheduled = false
+    if generation ~= self.generation then return self:kick() end
+    self:step()
+  end)
+end
+
+-- One timer callback: one budget for the task at the head of the queue.
+function Worker:step()
+  local job = self.queue[1]
+  if not job then return end
+  local generation = self.generation
+  local ok, used_or_err, done = pcall(function() return job.task:run(task.BUDGET) end)
+  if generation ~= self.generation then return self:kick() end
+  if not ok or done then
+    table.remove(self.queue, 1)
+    if not ok then
+      if job.on_error then job.on_error(used_or_err) end
+    elseif job.on_done then
+      job.on_done(job.task.result)
+    end
+  end
+  self:kick()
+end
+
+return M
+
+end
+
+__modules["vendor.plc.sha2"] = function(require) -- src/vendor/plc/sha2.lua
+-- Vendored from https://github.com/philanc/plc at commit 9efed41 (MIT, see LICENSE in this folder).
+-- Only change: require paths rewritten from "plc.x" to "vendor.plc.x".
+-- Copyright (c) 2018  Phil Leblanc  -- see LICENSE file
+------------------------------------------------------------------------
+
+--        SHA2-256 and SHA2-512 -- see RFC 6234
+
+
+-- sha2-256 initially based on code written by Roberto Ierusalimschy
+-- for an early Lua 5.3rc with (un)packint() functions.
+-- published by  Roberto on the Lua mailing list
+-- http://lua-users.org/lists/lua-l/2014-03/msg00851.html
+-- can be distributed under the MIT License terms. see:
+-- http://lua-users.org/lists/lua-l/2014-08/msg00628.html
+--
+-- adapted to 5.3 (string.(un)pack()) --phil, 150827
+--
+-- optimized for performance, 181008. The core permutation
+-- for sha2-256 and sha2-512 is lifted from the very good
+-- implementation by Egor Skriptunoff, also MIT-licensed. See
+-- https://github.com/Egor-Skriptunoff/pure_lua_SHA2
+
+
+------------------------------------------------------------
+-- local declarations
+
+local string, assert = string, assert
+local spack, sunpack = string.pack, string.unpack 
+
+------------------------------------------------------------------------
+-- sha256
+
+-- Initialize table of round constants
+-- (first 32 bits of the fractional parts of the cube roots of the first
+-- 64 primes 2..311)
+local k256 = {
+   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
+   0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+   0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+   0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+   0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+   0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+   0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+   0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+   0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+   0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+   0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+   0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+   0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+   0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+}
+
+local function pad64(msg, len)
+	local extra = (64 - ((len + 1 + 8) % 64)) % 64
+	len = spack(">I8", len * 8)    -- original len in bits, coded
+	msg = msg .. "\128" .. string.rep("\0", extra) .. len
+	assert(#msg % 64 == 0)
+	return msg
+end
+
+local ww256 = {}
+	  
+local function sha256 (msg)
+	msg = pad64(msg, #msg)
+	local h1, h2, h3, h4, h5, h6, h7, h8 = 
+		0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+		0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+	local k = k256
+	local w = ww256
+	local mlen = #msg
+  	-- Process the message in successive 512-bit (64 bytes) chunks:
+	for i = 1, mlen, 64 do
+		w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], 
+		w[9], w[10], w[11], w[12], w[13], w[14], w[15], w[16]
+		= sunpack(">I4I4I4I4I4I4I4I4I4I4I4I4I4I4I4I4", msg, i)
+		-- mix msg block in state
+		for j = 17, 64 do
+			local x = w[j - 15]; x = (x << 32) | x
+			local y = w[j - 2]; y = (y << 32) | y
+			w[j] = (  ((x >> 7) ~ (x >> 18) ~ (x >> 35))
+				+ ((y >> 17) ~ (y >> 19) ~ (y >> 42))
+				+ w[j - 7] + w[j - 16]  ) & 0xffffffff
+		end
+		local a, b, c, d, e, f, g, h = h1, h2, h3, h4, h5, h6, h7, h8
+		-- main state permutation
+		for j = 1, 64 do
+			e = (e << 32) | (e & 0xffffffff)
+			local t1 = ((e >> 6) ~ (e >> 11) ~ (e >> 25))
+				+ (g ~ e & (f ~ g)) + h + k[j] + w[j]
+			h = g
+			g = f
+			f = e
+			e = (d + t1) 
+			d = c
+			c = b
+			b = a
+			a = (a << 32) | (a & 0xffffffff)
+			a = t1 	+ ((a ~ c) & d ~ a & c) 
+				+ ((a >> 2) ~ (a >> 13) ~ (a >> 22))
+		end
+		h1 = h1 + a
+		h2 = h2 + b 
+		h3 = h3 + c 
+		h4 = h4 + d 
+		h5 = h5 + e 
+		h6 = h6 + f 
+		h7 = h7 + g 
+		h8 = h8 + h 
+	end
+	-- clamp hash to 32-bit words
+	h1 = h1 & 0xffffffff
+	h2 = h2 & 0xffffffff
+	h3 = h3 & 0xffffffff
+	h4 = h4 & 0xffffffff
+	h5 = h5 & 0xffffffff
+	h6 = h6 & 0xffffffff
+	h7 = h7 & 0xffffffff
+	h8 = h8 & 0xffffffff
+	-- return hash as a binary string
+	return spack(">I4I4I4I4I4I4I4I4", h1, h2, h3, h4, h5, h6, h7, h8)
+end --sha256
+
+------------------------------------------------------------------------
+-- sha512
+
+local k512 = {
+0x428a2f98d728ae22,0x7137449123ef65cd,0xb5c0fbcfec4d3b2f,0xe9b5dba58189dbbc,
+0x3956c25bf348b538,0x59f111f1b605d019,0x923f82a4af194f9b,0xab1c5ed5da6d8118,
+0xd807aa98a3030242,0x12835b0145706fbe,0x243185be4ee4b28c,0x550c7dc3d5ffb4e2,
+0x72be5d74f27b896f,0x80deb1fe3b1696b1,0x9bdc06a725c71235,0xc19bf174cf692694,
+0xe49b69c19ef14ad2,0xefbe4786384f25e3,0x0fc19dc68b8cd5b5,0x240ca1cc77ac9c65,
+0x2de92c6f592b0275,0x4a7484aa6ea6e483,0x5cb0a9dcbd41fbd4,0x76f988da831153b5,
+0x983e5152ee66dfab,0xa831c66d2db43210,0xb00327c898fb213f,0xbf597fc7beef0ee4,
+0xc6e00bf33da88fc2,0xd5a79147930aa725,0x06ca6351e003826f,0x142929670a0e6e70,
+0x27b70a8546d22ffc,0x2e1b21385c26c926,0x4d2c6dfc5ac42aed,0x53380d139d95b3df,
+0x650a73548baf63de,0x766a0abb3c77b2a8,0x81c2c92e47edaee6,0x92722c851482353b,
+0xa2bfe8a14cf10364,0xa81a664bbc423001,0xc24b8b70d0f89791,0xc76c51a30654be30,
+0xd192e819d6ef5218,0xd69906245565a910,0xf40e35855771202a,0x106aa07032bbd1b8,
+0x19a4c116b8d2d0c8,0x1e376c085141ab53,0x2748774cdf8eeb99,0x34b0bcb5e19b48a8,
+0x391c0cb3c5c95a63,0x4ed8aa4ae3418acb,0x5b9cca4f7763e373,0x682e6ff3d6b2b8a3,
+0x748f82ee5defb2fc,0x78a5636f43172f60,0x84c87814a1f0ab72,0x8cc702081a6439ec,
+0x90befffa23631e28,0xa4506cebde82bde9,0xbef9a3f7b2c67915,0xc67178f2e372532b,
+0xca273eceea26619c,0xd186b8c721c0c207,0xeada7dd6cde0eb1e,0xf57d4f7fee6ed178,
+0x06f067aa72176fba,0x0a637dc5a2c898a6,0x113f9804bef90dae,0x1b710b35131c471b,
+0x28db77f523047d84,0x32caab7b40c72493,0x3c9ebe0a15c9bebc,0x431d67c49c100d4c,
+0x4cc5d4becb3e42b6,0x597f299cfc657e2a,0x5fcb6fab3ad6faec,0x6c44198c4a475817
+}
+
+local function pad128(msg, len)
+	local extra = (128 - ((len + 1 + 16) % 128)) % 128
+	-- msg length in bit is encoded as a **128**-bit big endian integer
+	len = spack(">I16", len * 8)    -- original len in bits, encoded
+	msg = msg .. "\128" .. string.rep("\0", extra) .. len
+	return msg
+end
+
+local ww512 = {}
+	  
+local function sha512 (msg)
+	msg = pad128(msg, #msg)
+	local h1, h2, h3, h4, h5, h6, h7, h8 = 
+		0x6a09e667f3bcc908, 0xbb67ae8584caa73b,
+		0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+		0x510e527fade682d1, 0x9b05688c2b3e6c1f,
+		0x1f83d9abfb41bd6b, 0x5be0cd19137e2179
+	local k = k512
+	local w = ww512 -- 80 * i64 state
+	local mlen = #msg
+  	-- Process the message as 128-byte blocks:
+	-- (this is borrowed to Egor Skriptunoff's pure_lua_SHA2
+	-- https://github.com/Egor-Skriptunoff/pure_lua_SHA2)
+	for i = 1, mlen, 128 do
+		w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], 
+		w[9], w[10], w[11], w[12], w[13], w[14], w[15], w[16]
+		= sunpack(">i8i8i8i8i8i8i8i8i8i8i8i8i8i8i8i8", msg, i)
+		-- mix msg block in state
+
+		for j = 17, 80 do
+			local a = w[j-15]
+			local b = w[j-2]
+			w[j] = (a >> 1 ~ a >> 7 ~ a >> 8 ~ a << 56 ~ a << 63)
+			  + (b >> 6 ~ b >> 19 ~ b >> 61 ~ b << 3 ~ b << 45) 
+			  + w[j-7] + w[j-16]
+		end
+		local a, b, c, d, e, f, g, h = h1, h2, h3, h4, h5, h6, h7, h8
+		-- main state permutation
+		for j = 1, 80 do
+			local z = (e >> 14 ~ e >> 18 ~ e >> 41 ~ e << 23 
+				   ~ e << 46 ~ e << 50) 
+				+ (g ~ e & (f ~ g)) + h + k[j] + w[j]
+			h = g
+			g = f
+			f = e
+			e = z + d
+			d = c
+			c = b
+			b = a
+			a = z + ((a ~ c) & d ~ a & c) 
+			      + (a >> 28 ~ a >> 34 ~ a >> 39 ~ a << 25 
+				~ a << 30 ~ a << 36)
+		end
+		h1 = h1 + a
+		h2 = h2 + b 
+		h3 = h3 + c 
+		h4 = h4 + d 
+		h5 = h5 + e 
+		h6 = h6 + f 
+		h7 = h7 + g 
+		h8 = h8 + h 
+	end
+	-- return hash as a binary string
+	return spack(">i8i8i8i8i8i8i8i8", h1, h2, h3, h4, h5, h6, h7, h8)
+end --sha512
+
+------------------------------------------------------------------------
+
+return {
+  sha256 = sha256,
+  sha512 = sha512,
+}
+
+
+end
+
+__modules["vendor.plc.chacha20"] = function(require) -- src/vendor/plc/chacha20.lua
+-- Vendored from https://github.com/philanc/plc at commit 9efed41 (MIT, see LICENSE in this folder).
+-- Only change: require paths rewritten from "plc.x" to "vendor.plc.x".
+-- Copyright (c) 2018  Phil Leblanc  -- see LICENSE file
+------------------------------------------------------------
+--[[
+
+Chacha20 stream encryption
+
+Pure Lua implementation of the chacha20 algorithm
+
+This implements the IETF variant of  chacha20 encryption
+as defined in RFC 7539  (12-byte nonce) and the xchacha20
+variant (same encryption algorithm, but with a 24-byte nonce)
+
+For the combined authenticated encryption with associated
+data (AEAD) based on chacha20 encryption and poly1305
+authentication, see the aead_chacha20.lua file
+
+
+See also:
+- many chacha20 links at
+  http://ianix.com/pub/chacha-deployment.html
+
+]]
+
+local app, concat = table.insert, table.concat
+
+------------------------------------------------------------
+
+-- chacha quarter round (rotl inlined)
+local function qround(st,x,y,z,w)
+	-- st is a chacha state: an array of 16 u32 words
+	-- x,y,z,w are indices in st
+	local a, b, c, d = st[x], st[y], st[z], st[w]
+	local t
+	a = (a + b) & 0xffffffff
+	--d = rotl32(d ~ a, 16)
+	t = d ~ a ; d = ((t << 16) | (t >> (16))) & 0xffffffff
+	c = (c + d) & 0xffffffff
+	--b = rotl32(b ~ c, 12)
+	t = b ~ c ; b = ((t << 12) | (t >> (20))) & 0xffffffff
+	a = (a + b) & 0xffffffff
+	--d = rotl32(d ~ a, 8)
+	t = d ~ a ; d = ((t << 8) | (t >> (24))) & 0xffffffff
+	c = (c + d) & 0xffffffff
+	--b = rotl32(b ~ c, 7)
+	t = b ~ c ; b = ((t << 7) | (t >> (25))) & 0xffffffff
+	st[x], st[y], st[z], st[w] = a, b, c, d
+	return st
+end
+
+-- chacha20 state and working state are allocated once and reused
+-- by each invocation of chacha20_block()
+local chacha20_state = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
+local chacha20_working_state = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
+
+local chacha20_block = function(key, counter, nonce)
+	-- key: u32[8]
+	-- counter: u32
+	-- nonce: u32[3]
+	local st = chacha20_state 		-- state
+	local wst = chacha20_working_state 	-- working state
+	-- initialize state
+	st[1], st[2], st[3], st[4] =
+		0x61707865, 0x3320646e, 0x79622d32, 0x6b206574
+	for i = 1, 8 do st[i+4] = key[i] end
+	st[13] = counter
+	for i = 1, 3 do st[i+13] = nonce[i] end
+	-- copy state to working_state
+	for i = 1, 16 do wst[i] = st[i] end
+	-- run 20 rounds, ie. 10 iterations of 8 quarter rounds
+	for _ = 1, 10 do           --RFC reference:
+		qround(wst, 1,5,9,13)  --1.  QUARTERROUND ( 0, 4, 8,12)
+		qround(wst, 2,6,10,14) --2.  QUARTERROUND ( 1, 5, 9,13)
+		qround(wst, 3,7,11,15) --3.  QUARTERROUND ( 2, 6,10,14)
+		qround(wst, 4,8,12,16) --4.  QUARTERROUND ( 3, 7,11,15)
+		qround(wst, 1,6,11,16) --5.  QUARTERROUND ( 0, 5,10,15)
+		qround(wst, 2,7,12,13) --6.  QUARTERROUND ( 1, 6,11,12)
+		qround(wst, 3,8,9,14)  --7.  QUARTERROUND ( 2, 7, 8,13)
+		qround(wst, 4,5,10,15) --8.  QUARTERROUND ( 3, 4, 9,14)
+	end
+	-- add working_state to state
+	for i = 1, 16 do st[i] = (st[i] + wst[i]) & 0xffffffff end
+	-- return st, an array of 16 u32 words used as a keystream
+	return st
+end --chacha20_block()
+
+-- pat16: used to unpack a 64-byte string as 16 uint32
+local pat16 = "<I4I4I4I4I4I4I4I4I4I4I4I4I4I4I4I4"
+
+local function chacha20_encrypt_block(key, counter, nonce, pt, ptidx)
+	-- encrypt a 64-byte block of plain text.
+	-- key: 32 bytes as an array of 8 uint32
+	-- counter: an uint32 (must be incremented for each block)
+	-- nonce: 12 bytes as an array of 3 uint32
+	-- pt: plain text string,
+	-- ptidx: index of beginning of block in plain text (origin=1)
+	-- if less than 64 bytes are left at position ptidx, it is padded
+	--    with null bytes before encryption and result is stripped
+	--    accordingly.
+	-- return encrypted block as a string  (length <= 16)
+	local rbn = #pt - ptidx + 1 -- number of remaining bytes in pt
+	if rbn < 64 then
+		local tmp = string.sub(pt, ptidx)
+		pt = tmp .. string.rep('\0', 64 - rbn) --pad last block
+		ptidx = 1
+	end
+	assert(#pt >= 64)
+	local ba = table.pack(string.unpack(pat16, pt, ptidx))
+	local keystream = chacha20_block(key, counter, nonce)
+	for i = 1, 16 do
+		ba[i] = ba[i] ~ keystream[i]
+	end
+	local es = string.pack(pat16, table.unpack(ba))
+	if rbn < 64 then
+		es = string.sub(es, 1, rbn)
+	end
+	return es
+end --chacha20_encrypt_block
+
+local chacha20_encrypt = function(key, counter, nonce, pt)
+	-- encrypt plain text 'pt', return encrypted text
+	-- key: 32 bytes as a string
+	-- counter: an uint32 (must be incremented for each block)
+	-- nonce: 8 bytes as a string
+	-- pt: plain text string,
+
+	-- ensure counter can fit an uint32 --although it's unlikely
+	-- that we hit this wall with pure Lua encryption :-)
+	assert((counter + #pt // 64 + 1) < 0xffffffff,
+		"block counter must fit an uint32")
+	assert(#key == 32, "#key must be 32")
+	assert(#nonce == 12, "#nonce must be 12")
+	local keya = table.pack(string.unpack("<I4I4I4I4I4I4I4I4", key))
+	local noncea = table.pack(string.unpack("<I4I4I4", nonce))
+	local t = {} -- used to collect all encrypted blocks
+	local ptidx = 1
+	while ptidx <= #pt do
+		app(t, chacha20_encrypt_block(keya, counter, noncea, pt, ptidx))
+		ptidx = ptidx + 64
+		counter = counter + 1
+	end
+	local et = concat(t)
+	return et
+end --chacha20_encrypt()
+
+local function hchacha20(key, nonce16)
+	-- key: string(32)
+	-- nonce16: string(16)
+	local keya = table.pack(string.unpack("<I4I4I4I4I4I4I4I4", key))
+	local noncea = table.pack(string.unpack("<I4I4I4I4", nonce16))
+	local st = {}  -- chacha working state
+	-- initialize state
+	st[1], st[2], st[3], st[4] =
+		0x61707865, 0x3320646e, 0x79622d32, 0x6b206574
+	for i = 1, 8 do st[i+4] = keya[i] end
+	for i = 1, 4 do st[i+12] = noncea[i] end
+	-- run 20 rounds, ie. 10 iterations of 8 quarter rounds
+	for _ = 1, 10 do              --RFC reference:
+		qround(st, 1,5,9,13)  --1.  QUARTERROUND ( 0, 4, 8,12)
+		qround(st, 2,6,10,14) --2.  QUARTERROUND ( 1, 5, 9,13)
+		qround(st, 3,7,11,15) --3.  QUARTERROUND ( 2, 6,10,14)
+		qround(st, 4,8,12,16) --4.  QUARTERROUND ( 3, 7,11,15)
+		qround(st, 1,6,11,16) --5.  QUARTERROUND ( 0, 5,10,15)
+		qround(st, 2,7,12,13) --6.  QUARTERROUND ( 1, 6,11,12)
+		qround(st, 3,8,9,14)  --7.  QUARTERROUND ( 2, 7, 8,13)
+		qround(st, 4,5,10,15) --8.  QUARTERROUND ( 3, 4, 9,14)
+	end	
+	local subkey = string.pack("<I4I4I4I4I4I4I4I4", 
+		st[1], st[2], st[3], st[4],
+		st[13], st[14], st[15], st[16] )
+	return subkey
+end --hchacha20()
+
+local function xchacha20_encrypt(key, counter, nonce, pt)
+	assert(#key == 32, "#key must be 32")
+	assert(#nonce == 24, "#nonce must be 24")
+	local subkey = hchacha20(key, nonce:sub(1, 16))
+	local nonce12 = '\0\0\0\0'..nonce:sub(17)
+	return chacha20_encrypt(subkey, counter, nonce12, pt)
+end --xchacha20_encrypt()
+
+
+
+------------------------------------------------------------
+return {
+	chacha20_encrypt = chacha20_encrypt,
+	chacha20_decrypt = chacha20_encrypt, -- xor encryption is symmetric
+	encrypt = chacha20_encrypt, --alias
+	decrypt = chacha20_encrypt, --alias
+	hchacha20 = hchacha20,
+	xchacha20_encrypt = xchacha20_encrypt,
+	xchacha20_decrypt = xchacha20_encrypt,
+	--
+	key_size = 32,
+	nonce_size = 12,  -- nonce size for chacha20_encrypt
+	xnonce_size = 24, -- nonce size for xchacha20_encrypt
+	}
+
+--end of chacha20
+
+end
+
+__modules["vendor.plc.poly1305"] = function(require) -- src/vendor/plc/poly1305.lua
+-- Vendored from https://github.com/philanc/plc at commit 9efed41 (MIT, see LICENSE in this folder).
+-- Only change: require paths rewritten from "plc.x" to "vendor.plc.x".
+-- Copyright (c) 2015  Phil Leblanc  -- see LICENSE file
+------------------------------------------------------------
+--[[
+
+Poly1305 message authentication (MAC) created by Dan Bernstein
+
+Originally used with AES, then with Salsa20 in the NaCl library.
+Used with Chacha20 in recent TLS and SSH [1]
+
+[1] https://en.wikipedia.org/wiki/Poly1305
+
+Specified in RFC 7539 [2] jointly with chacha20 stream encryption and
+with an AEAD construction (authenticated encryption with additional
+data).
+
+[2] http://www.rfc-editor.org/rfc/rfc7539.txt
+
+This file contains only the poly1305 functions:
+
+	auth(m, k) -> mac
+		-- compute the mac for a message m and a key k
+		-- this is tha main API of the module
+
+	the following functions should be used only if the MAC must be
+	computed over several message parts.
+
+	init(k) -> state
+		-- initialize the poly1305 state with a key
+	update(state, m) -> state
+		-- update the state with a fragment of a message
+	finish(state) -> mac
+		-- finalize the computation and return the MAC
+
+	Note: several update() can be called between init() and finish().
+	For every invocation but the last, the fragment of message m
+	passed to update() must have a length multiple of 16 bytes:
+		st = init(k)
+		update(st, m1) -- here,  #m1 % 16 == 0
+		update(st, m2) -- here,  #m2 % 16 == 0
+		update(st, m3) -- here,  #m3 can be arbitrary
+		mac = finish(st)
+
+	The simple API auth(m, k) is implemented as
+		st = init(k)
+		update(st, m)  -- #m can be arbitrary
+		mac = finish(st)
+
+Credits:
+  This poly1305 Lua implementation is based on the cool
+  poly1305-donna C 32-bit implementation (just try to figure
+  out the h * r mod (2^130-5) computation!) by Andrew Moon,
+  https://github.com/floodyberry/poly1305-donna
+
+See also:
+  - many chacha20 links at
+    http://ianix.com/pub/chacha-deployment.html
+
+]]
+
+-----------------------------------------------------------
+-- poly1305
+
+local sunp = string.unpack
+
+local function poly_init(k)
+	-- k: 32-byte key as a string
+	-- initialize internal state
+	local st = {
+		r = {
+			(sunp('<I4', k,  1)     ) & 0x3ffffff,  --r0
+			(sunp('<I4', k,  4) >> 2) & 0x3ffff03,  --r1
+			(sunp('<I4', k,  7) >> 4) & 0x3ffc0ff,  --r2
+			(sunp('<I4', k, 10) >> 6) & 0x3f03fff,  --r3
+			(sunp('<I4', k, 13) >> 8) & 0x00fffff,  --r4
+		},
+		h = { 0,0,0,0,0 },
+		pad = {	sunp('<I4', k, 17),  -- 's' in rfc
+			sunp('<I4', k, 21),
+			sunp('<I4', k, 25),
+			sunp('<I4', k, 29),
+		},
+		buffer = "", --
+		leftover = 0,
+		final = false,
+	}--st
+	return st
+end --poly_init()
+
+local function poly_blocks(st, m)
+	-- st: internal state
+	-- m: message:string
+	local bytes = #m
+	local midx = 1
+	local hibit = st.final and 0 or 0x01000000 -- 1 << 24
+	local r0 = st.r[1]
+	local r1 = st.r[2]
+	local r2 = st.r[3]
+	local r3 = st.r[4]
+	local r4 = st.r[5]
+	local s1 = r1 * 5
+	local s2 = r2 * 5
+	local s3 = r3 * 5
+	local s4 = r4 * 5
+	local h0 = st.h[1]
+	local h1 = st.h[2]
+	local h2 = st.h[3]
+	local h3 = st.h[4]
+	local h4 = st.h[5]
+	local d0, d1, d2, d3, d4, c
+	--
+	while bytes >= 16 do  -- 16 = poly1305_block_size
+		-- h += m[i]  (in rfc:  a += n with 0x01 byte)
+		h0 = h0 + ((sunp('<I4', m, midx     )     ) & 0x3ffffff)
+		h1 = h1 + ((sunp('<I4', m, midx +  3) >> 2) & 0x3ffffff)
+		h2 = h2 + ((sunp('<I4', m, midx +  6) >> 4) & 0x3ffffff)
+		h3 = h3 + ((sunp('<I4', m, midx +  9) >> 6) & 0x3ffffff)
+		h4 = h4 + ((sunp('<I4', m, midx + 12) >> 8) | hibit)--0x01 byte
+		--
+		-- h *= r % p (partial)
+		d0 = h0*r0 + h1*s4 + h2*s3 + h3*s2 + h4*s1
+		d1 = h0*r1 + h1*r0 + h2*s4 + h3*s3 + h4*s2
+		d2 = h0*r2 + h1*r1 + h2*r0 + h3*s4 + h4*s3
+		d3 = h0*r3 + h1*r2 + h2*r1 + h3*r0 + h4*s4
+		d4 = h0*r4 + h1*r3 + h2*r2 + h3*r1 + h4*r0
+		--
+		              c = (d0>>26) & 0xffffffff ; h0 = d0 & 0x3ffffff
+		d1 = d1 + c ; c = (d1>>26) & 0xffffffff ; h1 = d1 & 0x3ffffff
+		d2 = d2 + c ; c = (d2>>26) & 0xffffffff ; h2 = d2 & 0x3ffffff
+		d3 = d3 + c ; c = (d3>>26) & 0xffffffff ; h3 = d3 & 0x3ffffff
+		d4 = d4 + c ; c = (d4>>26) & 0xffffffff ; h4 = d4 & 0x3ffffff
+		h0 = h0 + (c*5) ; c = h0>>26 ; h0 = h0 & 0x3ffffff
+		h1 = h1 + c
+		--
+		midx = midx + 16 -- 16 = poly1305_block_size
+		bytes = bytes - 16
+	end --while
+	st.h[1] = h0
+	st.h[2] = h1
+	st.h[3] = h2
+	st.h[4] = h3
+	st.h[5] = h4
+	st.bytes = bytes -- remaining bytes. must be < 16 here
+	st.midx = midx -- index of first remaining bytes
+	return st
+end --poly_blocks()
+
+local function poly_update(st, m)
+	-- st: internal state
+	-- m: message:string
+	st.bytes, st.midx = #m, 1
+	-- process full blocks if any
+	if st.bytes >= 16 then
+		poly_blocks(st, m)
+	end
+	--handle remaining bytes
+	if st.bytes == 0 then -- no bytes left
+		-- nothing to do? no add 0x01? - apparently not.
+	else
+		local buffer = 	string.sub(m, st.midx)
+			.. '\x01' .. string.rep('\0', 16 - st.bytes -1)
+		assert(#buffer == 16)
+		st.final = true  -- this is the last block
+--~ 		p16(buffer)
+		poly_blocks(st, buffer)
+	end
+	--
+	return st
+end --poly_update
+
+local function poly_finish(st)
+	--
+	local c, mask 	--u32
+	local f  	--u64
+	-- fully carry h
+	local h0 = st.h[1]
+	local h1 = st.h[2]
+	local h2 = st.h[3]
+	local h3 = st.h[4]
+	local h4 = st.h[5]
+	--
+		         c = h1 >> 26; h1 = h1 & 0x3ffffff
+	h2 = h2 +     c; c = h2 >> 26; h2 = h2 & 0x3ffffff
+	h3 = h3 +     c; c = h3 >> 26; h3 = h3 & 0x3ffffff
+	h4 = h4 +     c; c = h4 >> 26; h4 = h4 & 0x3ffffff
+	h0 = h0 + (c*5); c = h0 >> 26; h0 = h0 & 0x3ffffff
+	h1 = h1 + c
+	--
+	--compute h + -p
+	local g0 = (h0 + 5) ; c = g0 >> 26; g0 = g0 & 0x3ffffff
+	local g1 = (h1 + c) ; c = g1 >> 26; g1 = g1 & 0x3ffffff
+	local g2 = (h2 + c) ; c = g2 >> 26; g2 = g2 & 0x3ffffff
+	local g3 = (h3 + c) ; c = g3 >> 26; g3 = g3 & 0x3ffffff
+	local g4 = (h4 + c - 0x4000000) &0xffffffff  -- (1 << 26)
+	--
+	-- select h if h < p, or h + -p if h >= p
+	mask = ((g4 >> 31) -1) & 0xffffffff
+	--
+	g0 = g0 & mask
+	g1 = g1 & mask
+	g2 = g2 & mask
+	g3 = g3 & mask
+	g4 = g4 & mask
+	--
+	mask = (~mask)  & 0xffffffff
+	h0 = (h0 & mask) | g0
+	h1 = (h1 & mask) | g1
+	h2 = (h2 & mask) | g2
+	h3 = (h3 & mask) | g3
+	h4 = (h4 & mask) | g4
+	--
+	--h = h % (2^128)
+	h0 = ((h0      ) | (h1 << 26)) & 0xffffffff
+	h1 = ((h1 >>  6) | (h2 << 20)) & 0xffffffff
+	h2 = ((h2 >> 12) | (h3 << 14)) & 0xffffffff
+	h3 = ((h3 >> 18) | (h4 <<  8)) & 0xffffffff
+	--
+	-- mac = (h + pad) % (2^128)
+	f = h0 + st.pad[1]             ; h0 = f & 0xffffffff
+	f = h1 + st.pad[2] + (f >> 32) ; h1 = f & 0xffffffff
+	f = h2 + st.pad[3] + (f >> 32) ; h2 = f & 0xffffffff
+	f = h3 + st.pad[4] + (f >> 32) ; h3 = f & 0xffffffff
+	--
+	local mac = string.pack('<I4I4I4I4', h0, h1, h2, h3)
+	-- (should zero out the state?)
+	--
+	return mac
+end --poly_finish()
+
+local function poly_auth(m, k)
+	-- m: msg string
+	-- k: key string (must be 32 bytes)
+	-- return mac 16-byte string
+	assert(#k == 32)
+	local st = poly_init(k)
+	poly_update(st, m)
+	local mac = poly_finish(st)
+	return mac
+end --poly_auth()
+
+local function poly_verify(m, k, mac)
+	local macm = poly_auth(m, k)
+	return macm == mac
+end --poly_verify()
+
+------------------------------------------------------------
+-- return poly1305 module
+
+return {
+	init = poly_init,
+	update = poly_update,
+	finish = poly_finish,
+	auth = poly_auth,
+	verify = poly_verify,
+	}
+
+end
+
+__modules["vendor.plc.aead_chacha_poly"] = function(require) -- src/vendor/plc/aead_chacha_poly.lua
+-- Vendored from https://github.com/philanc/plc at commit 9efed41 (MIT, see LICENSE in this folder).
+-- Only change: require paths rewritten from "plc.x" to "vendor.plc.x".
+-- Copyright (c) 2015  Phil Leblanc  -- see LICENSE file
+------------------------------------------------------------
+--[[
+
+aead_chacha_poly
+
+Authenticated Encryption with Associated Data (AEAD) [1], based
+on Chacha20 stream encryption and Poly1305 MAC, as defined
+in RFC 7539 [2].
+
+[1] https://en.wikipedia.org/wiki/Authenticated_encryption
+[2] http://www.rfc-editor.org/rfc/rfc7539.txt
+
+This file uses chacha20.lua and poly1305 for the encryption
+and MAC primitives.
+
+]]
+
+local chacha20 = require "vendor.plc.chacha20"
+local poly1305 = require "vendor.plc.poly1305"
+
+------------------------------------------------------------
+-- poly1305 key generation
+
+local poly_keygen = function(key, nonce)
+	local counter = 0
+	local m = string.rep('\0', 64)
+	local e = chacha20.encrypt(key, counter, nonce, m)
+	-- keep only first the 256 bits (32 bytes)
+	return e:sub(1, 32)
+end
+
+local pad16 = function(s)
+	-- return null bytes to add to s so that #s is a multiple of 16
+	return (#s % 16 == 0) and "" or ('\0'):rep(16 - (#s % 16))
+end
+
+local app = table.insert
+
+local encrypt = function(aad, key, iv, constant, plain)
+	-- aad: additional authenticated data - arbitrary length
+	-- key: 32-byte string
+	-- iv, constant: concatenated to form the nonce (12 bytes)
+	--   (why not one 12-byte param? --maybe because IPsec uses
+	--   an 8-byte nonce)
+	-- implementation: RFC 7539 sect 2.8.1
+	-- (memory inefficient - encr text is copied in mac_data)
+	local mt = {} -- mac_data table
+	local nonce = constant .. iv
+	local otk = poly_keygen(key, nonce)
+	local encr = chacha20.encrypt(key, 1, nonce, plain)
+	app(mt, aad)
+	app(mt, pad16(aad))
+	app(mt, encr)
+	app(mt, pad16(encr))
+	-- aad and encrypted text length must be encoded as
+	-- little endian _u64_ (and not u32) -- see errata at
+	-- https://www.rfc-editor.org/errata_search.php?rfc=7539
+	app(mt, string.pack('<I8', #aad))
+	app(mt, string.pack('<I8', #encr))
+	local mac_data = table.concat(mt)
+--~ 	p16('mac', mac_data)
+	local tag = poly1305.auth(mac_data, otk)
+	return encr, tag
+end --chacha20_aead_encrypt()
+
+local function decrypt(aad, key, iv, constant, encr, tag)
+	-- (memory inefficient - encr text is copied in mac_data)
+	-- (structure similar to aead_encrypt => what could be factored?)
+	local mt = {} -- mac_data table
+	local nonce = constant .. iv
+	local otk = poly_keygen(key, nonce)
+	app(mt, aad)
+	app(mt, pad16(aad))
+	app(mt, encr)
+	app(mt, pad16(encr))
+	app(mt, string.pack('<I8', #aad))
+	app(mt, string.pack('<I8', #encr))
+	local mac_data = table.concat(mt)
+	local mac = poly1305.auth(mac_data, otk)
+	if mac == tag then
+		local plain = chacha20.encrypt(key, 1, nonce, encr)
+		return plain
+	else
+		return nil, "auth failed"
+	end
+end --chacha20_aead_decrypt()
+
+
+------------------------------------------------------------
+-- return aead_chacha_poly module
+
+return {
+	poly_keygen = poly_keygen,
+	encrypt = encrypt,
+	decrypt = decrypt,
+	}
+
+end
+
+__modules["crypto.sha512"] = function(require) -- src/crypto/sha512.lua
+-- SHA-512 and HMAC-SHA-512.
+--
+-- On a Q-SYS Core the native Crypto library is used when it passes a
+-- known-answer self-test at load time; otherwise (plain Lua, or a native
+-- call that behaves unexpectedly) the vendored pure-Lua SHA-512 is used.
+--
+--   sha512.digest(msg)      -> 64-byte binary string
+--   sha512.hmac(key, msg)   -> 64-byte binary string
+--   sha512.native           -> true if the Q-SYS Crypto library is in use
+
+local plc_sha2 = require("vendor.plc.sha2")
+
+local M = {}
+
+local BLOCK = 128
+
+local function pure_hmac(key, msg)
+  if #key > BLOCK then key = plc_sha2.sha512(key) end
+  key = key .. ("\0"):rep(BLOCK - #key)
+  local ipad = key:gsub(".", function(c) return string.char(c:byte() ~ 0x36) end)
+  local opad = key:gsub(".", function(c) return string.char(c:byte() ~ 0x5c) end)
+  return plc_sha2.sha512(opad .. plc_sha2.sha512(ipad .. msg))
+end
+
+-- Known answers used to accept the native implementation.
+local ABC = plc_sha2.sha512("abc")
+local HMAC_JEFE = pure_hmac("Jefe", "what do ya want for nothing?")
+
+local function unhex_if_hex(s)
+  if type(s) == "string" and #s == 128 and s:match("^%x+$") then
+    return (s:gsub("..", function(b) return string.char(tonumber(b, 16)) end))
+  end
+  return s
+end
+
+-- CONFIRM ON CORE: Crypto.Digest("sha512", data) and
+-- Crypto.HMAC("sha512", key, data) signatures and output encoding (binary or
+-- hex). The self-test below decides, so a mismatch only costs speed.
+local native_digest, native_hmac
+if type(Crypto) == "table" and Crypto.Digest and Crypto.HMAC then
+  local ok1, d = pcall(Crypto.Digest, "sha512", "abc")
+  local ok2, h = pcall(Crypto.HMAC, "sha512", "Jefe", "what do ya want for nothing?")
+  if ok1 and unhex_if_hex(d) == ABC and ok2 and unhex_if_hex(h) == HMAC_JEFE then
+    native_digest = function(msg) return unhex_if_hex(Crypto.Digest("sha512", msg)) end
+    native_hmac = function(key, msg) return unhex_if_hex(Crypto.HMAC("sha512", key, msg)) end
+  end
+end
+
+M.native = native_digest ~= nil
+
+M.digest = native_digest or plc_sha2.sha512
+M.hmac = native_hmac or pure_hmac
+
+-- Lua instructions to hash n bytes, for task cost accounting: the pure-Lua
+-- SHA-512 costs about 44 per byte plus 6,000 per call (measured); the native
+-- one runs in C and costs a handful.
+function M.cost(n)
+  if M.native then return 50 end
+  return 44 * n + 6000
+end
+
+function M.hmac_cost(n)
+  if M.native then return 50 end
+  -- inner hash over 128 + n bytes, outer over 128 + 64, plus key padding
+  return M.cost(128 + n) + M.cost(192) + 2000
+end
+
+return M
+
+end
+
+__modules["crypto.hkdf"] = function(require) -- src/crypto/hkdf.lua
+-- HKDF with HMAC-SHA-512 (RFC 5869).
+--
+--   hkdf.derive(ikm, salt, info, length) -> length bytes
+--   hkdf.key(salt, info, secret)         -> 32 bytes; same as pyatv's
+--                                           hkdf_expand(salt, info, secret)
+
+local sha512 = require("crypto.sha512")
+
+local M = {}
+
+local HASH_LEN = 64
+
+function M.derive(ikm, salt, info, length)
+  if length > 255 * HASH_LEN then error("hkdf: length too large") end
+  if salt == nil or salt == "" then salt = ("\0"):rep(HASH_LEN) end
+  local prk = sha512.hmac(salt, ikm)
+  local out, block = {}, ""
+  for i = 1, math.ceil(length / HASH_LEN) do
+    block = sha512.hmac(prk, block .. (info or "") .. string.char(i))
+    out[i] = block
+  end
+  return table.concat(out):sub(1, length)
+end
+
+function M.key(salt, info, secret)
+  return M.derive(secret, salt, info, 32)
+end
+
+-- Lua instructions for M.key on an ikm of n bytes (default 64), for task
+-- cost accounting: one extract and one expand HMAC.
+function M.key_cost(n)
+  return sha512.hmac_cost(n or 64) + sha512.hmac_cost(100) + 500
+end
+
+return M
+
+end
+
+__modules["crypto.aead"] = function(require) -- src/crypto/aead.lua
+-- ChaCha20-Poly1305 AEAD (RFC 8439) and the two nonce layouts Companion uses.
+--
+--   aead.seal(key, nonce12, plaintext, aad)  -> ciphertext .. 16-byte tag
+--   aead.open(key, nonce12, sealed, aad)     -> plaintext, or nil if the tag
+--                                               does not verify
+--   aead.seal_task, aead.open_task           the same as resumable tasks
+--                                               (open's result is false on
+--                                               a bad tag)
+--   aead.label_nonce("PS-Msg05")             -> "\0\0\0\0PS-Msg05"
+--       pairing messages (pyatv Chacha20Cipher8byteNonce)
+--   aead.counter_nonce(n)                    -> 8-byte little-endian n, then
+--       4 zero bytes; encrypted session frames (pyatv Chacha20Cipher with
+--       nonce_length=12: the counter as a 12-byte little-endian integer)
+
+local plc_aead = require("vendor.plc.aead_chacha_poly")
+local chacha20 = require("vendor.plc.chacha20")
+local poly1305 = require("vendor.plc.poly1305")
+local task = require("task")
+
+local M = {}
+
+local TAG_LEN = 16
+
+local function pad16(s) return ("\0"):rep((16 - #s % 16) % 16) end
+
+-- Work in 512-byte chunks so large frames (an app list is ~3.5 KB) are
+-- split across task units. Costs are Lua instructions, measured.
+local CHUNK = 512
+local CHACHA_COST = 70 * CHUNK + 300
+local POLY_COST = 8 * CHUNK + 200
+
+-- Task: ChaCha20 keystream XOR from block counter 1, chunk by chunk.
+local function xor_task(key, nonce, data)
+  local out = {}
+  local n = (#data + CHUNK - 1) // CHUNK
+  return task.seq({
+    function()
+      return task.loop(n, function(c)
+        local pos = (c - 1) * CHUNK + 1
+        out[c] = chacha20.encrypt(key, 1 + (pos - 1) // 64, nonce, data:sub(pos, pos + CHUNK - 1))
+      end, CHACHA_COST)
+    end,
+    function() return table.concat(out) end,
+  })
+end
+
+-- Task: Poly1305 tag over aad and ciphertext (RFC 8439 section 2.8).
+local function tag_task(key, nonce, aad, ct)
+  local mac_data = aad .. pad16(aad) .. ct .. pad16(ct)
+    .. string.pack("<I8", #aad) .. string.pack("<I8", #ct)
+  local st
+  local n = (#mac_data + CHUNK - 1) // CHUNK
+  return task.seq({
+    { function() st = poly1305.init(plc_aead.poly_keygen(key, nonce)) end, 3000 },
+    function()
+      -- update() needs 16-byte multiples except for the last piece.
+      return task.loop(n, function(c)
+        local pos = (c - 1) * CHUNK + 1
+        poly1305.update(st, mac_data:sub(pos, pos + CHUNK - 1))
+      end, POLY_COST)
+    end,
+    { function() return poly1305.finish(st) end, 500 },
+  })
+end
+
+-- Compare without returning early, so timing does not reveal where a
+-- forged tag first differs.
+local function equal(a, b)
+  if #a ~= #b then return false end
+  local diff = 0
+  for i = 1, #a do diff = diff | (a:byte(i) ~ b:byte(i)) end
+  return diff == 0
+end
+
+local function check(key, nonce)
+  assert(#key == 32, "aead: key must be 32 bytes")
+  assert(#nonce == 12, "aead: nonce must be 12 bytes")
+end
+
+function M.seal_task(key, nonce, plaintext, aad)
+  check(key, nonce)
+  local ct
+  return task.seq({
+    function() return xor_task(key, nonce, plaintext) end,
+    function(result)
+      ct = result
+      return tag_task(key, nonce, aad or "", ct)
+    end,
+    function(tag) return ct .. tag end,
+  })
+end
+
+-- Result: the plaintext, or false if the tag does not verify.
+function M.open_task(key, nonce, sealed, aad)
+  check(key, nonce)
+  if #sealed < TAG_LEN then return task.value(false) end
+  local ct, tag = sealed:sub(1, -TAG_LEN - 1), sealed:sub(-TAG_LEN)
+  return task.seq({
+    -- Check the tag (computed here rather than with plc's decrypt, which
+    -- compares tags with ==) before decrypting anything.
+    function() return tag_task(key, nonce, aad or "", ct) end,
+    function(expected)
+      if not equal(expected, tag) then return false end
+      return xor_task(key, nonce, ct)
+    end,
+  })
+end
+
+function M.seal(key, nonce, plaintext, aad)
+  return task.sync(M.seal_task(key, nonce, plaintext, aad))
+end
+
+function M.open(key, nonce, sealed, aad)
+  return task.sync(M.open_task(key, nonce, sealed, aad)) or nil
+end
+
+function M.label_nonce(label)
+  assert(#label == 8, "aead: label must be 8 bytes")
+  return "\0\0\0\0" .. label
+end
+
+function M.counter_nonce(n)
+  return string.pack("<I8", n) .. "\0\0\0\0"
+end
+
+return M
+
+end
+
+__modules["crypto.fe25519_mul"] = function(require) -- src/crypto/fe25519_mul.lua
+-- Generated by tools/gen_fe25519.py. Do not edit by hand.
+-- Unrolled multiply and square in GF(2^255 - 19), radix 2^25.5.
+-- Inputs are 10-limb tables; the result is written to h (which may alias
+-- an input) with limbs carried to |h_i| <= 2^25 or 2^26.
+
+local M = {}
+
+-- h = f * g
+function M.mul(h, f, g)
+  local f0, f1, f2, f3, f4, f5, f6, f7, f8, f9 = f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10]
+  local g0, g1, g2, g3, g4, g5, g6, g7, g8, g9 = g[1], g[2], g[3], g[4], g[5], g[6], g[7], g[8], g[9], g[10]
+  local g1_19, g2_19, g3_19, g4_19, g5_19, g6_19, g7_19, g8_19, g9_19 = 19 * g1, 19 * g2, 19 * g3, 19 * g4, 19 * g5, 19 * g6, 19 * g7, 19 * g8, 19 * g9
+  local f1_2, f3_2, f5_2, f7_2, f9_2 = 2 * f1, 2 * f3, 2 * f5, 2 * f7, 2 * f9
+  local h0 = f0 * g0 + f1_2 * g9_19 + f2 * g8_19 + f3_2 * g7_19 + f4 * g6_19 + f5_2 * g5_19 + f6 * g4_19 + f7_2 * g3_19 + f8 * g2_19 + f9_2 * g1_19
+  local h1 = f0 * g1 + f1 * g0 + f2 * g9_19 + f3 * g8_19 + f4 * g7_19 + f5 * g6_19 + f6 * g5_19 + f7 * g4_19 + f8 * g3_19 + f9 * g2_19
+  local h2 = f0 * g2 + f1_2 * g1 + f2 * g0 + f3_2 * g9_19 + f4 * g8_19 + f5_2 * g7_19 + f6 * g6_19 + f7_2 * g5_19 + f8 * g4_19 + f9_2 * g3_19
+  local h3 = f0 * g3 + f1 * g2 + f2 * g1 + f3 * g0 + f4 * g9_19 + f5 * g8_19 + f6 * g7_19 + f7 * g6_19 + f8 * g5_19 + f9 * g4_19
+  local h4 = f0 * g4 + f1_2 * g3 + f2 * g2 + f3_2 * g1 + f4 * g0 + f5_2 * g9_19 + f6 * g8_19 + f7_2 * g7_19 + f8 * g6_19 + f9_2 * g5_19
+  local h5 = f0 * g5 + f1 * g4 + f2 * g3 + f3 * g2 + f4 * g1 + f5 * g0 + f6 * g9_19 + f7 * g8_19 + f8 * g7_19 + f9 * g6_19
+  local h6 = f0 * g6 + f1_2 * g5 + f2 * g4 + f3_2 * g3 + f4 * g2 + f5_2 * g1 + f6 * g0 + f7_2 * g9_19 + f8 * g8_19 + f9_2 * g7_19
+  local h7 = f0 * g7 + f1 * g6 + f2 * g5 + f3 * g4 + f4 * g3 + f5 * g2 + f6 * g1 + f7 * g0 + f8 * g9_19 + f9 * g8_19
+  local h8 = f0 * g8 + f1_2 * g7 + f2 * g6 + f3_2 * g5 + f4 * g4 + f5_2 * g3 + f6 * g2 + f7_2 * g1 + f8 * g0 + f9_2 * g9_19
+  local h9 = f0 * g9 + f1 * g8 + f2 * g7 + f3 * g6 + f4 * g5 + f5 * g4 + f6 * g3 + f7 * g2 + f8 * g1 + f9 * g0
+  local c
+  c = (h0 + 33554432) // 67108864; h1 = h1 + c; h0 = h0 - c * 67108864
+  c = (h4 + 33554432) // 67108864; h5 = h5 + c; h4 = h4 - c * 67108864
+  c = (h1 + 16777216) // 33554432; h2 = h2 + c; h1 = h1 - c * 33554432
+  c = (h5 + 16777216) // 33554432; h6 = h6 + c; h5 = h5 - c * 33554432
+  c = (h2 + 33554432) // 67108864; h3 = h3 + c; h2 = h2 - c * 67108864
+  c = (h6 + 33554432) // 67108864; h7 = h7 + c; h6 = h6 - c * 67108864
+  c = (h3 + 16777216) // 33554432; h4 = h4 + c; h3 = h3 - c * 33554432
+  c = (h7 + 16777216) // 33554432; h8 = h8 + c; h7 = h7 - c * 33554432
+  c = (h4 + 33554432) // 67108864; h5 = h5 + c; h4 = h4 - c * 67108864
+  c = (h8 + 33554432) // 67108864; h9 = h9 + c; h8 = h8 - c * 67108864
+  c = (h9 + 16777216) // 33554432; h0 = h0 + c * 19; h9 = h9 - c * 33554432
+  c = (h0 + 33554432) // 67108864; h1 = h1 + c; h0 = h0 - c * 67108864
+  h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10] = h0, h1, h2, h3, h4, h5, h6, h7, h8, h9
+end
+
+-- h = f * f
+function M.sq(h, f)
+  local f0, f1, f2, f3, f4, f5, f6, f7, f8, f9 = f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10]
+  local f0_2, f1_2, f2_2, f3_2, f4_2, f5_2, f6_2, f7_2, f8_2, f9_2 = 2 * f0, 2 * f1, 2 * f2, 2 * f3, 2 * f4, 2 * f5, 2 * f6, 2 * f7, 2 * f8, 2 * f9
+  local f5_19, f6_19, f7_19, f8_19, f9_19 = 19 * f5, 19 * f6, 19 * f7, 19 * f8, 19 * f9
+  local f5_38, f6_38, f7_38, f8_38, f9_38 = 38 * f5, 38 * f6, 38 * f7, 38 * f8, 38 * f9
+  local h0 = f0 * f0 + f1_2 * f9_38 + f2 * f8_38 + f3_2 * f7_38 + f4 * f6_38 + f5 * f5_38
+  local h1 = f0_2 * f1 + f2 * f9_38 + f3 * f8_38 + f4 * f7_38 + f5 * f6_38
+  local h2 = f0_2 * f2 + f1_2 * f1 + f3_2 * f9_38 + f4 * f8_38 + f5_2 * f7_38 + f6 * f6_19
+  local h3 = f0_2 * f3 + f1_2 * f2 + f4 * f9_38 + f5 * f8_38 + f6 * f7_38
+  local h4 = f0_2 * f4 + f1_2 * f3_2 + f2 * f2 + f5_2 * f9_38 + f6 * f8_38 + f7 * f7_38
+  local h5 = f0_2 * f5 + f1_2 * f4 + f2_2 * f3 + f6 * f9_38 + f7 * f8_38
+  local h6 = f0_2 * f6 + f1_2 * f5_2 + f2_2 * f4 + f3_2 * f3 + f7_2 * f9_38 + f8 * f8_19
+  local h7 = f0_2 * f7 + f1_2 * f6 + f2_2 * f5 + f3_2 * f4 + f8 * f9_38
+  local h8 = f0_2 * f8 + f1_2 * f7_2 + f2_2 * f6 + f3_2 * f5_2 + f4 * f4 + f9 * f9_38
+  local h9 = f0_2 * f9 + f1_2 * f8 + f2_2 * f7 + f3_2 * f6 + f4_2 * f5
+  local c
+  c = (h0 + 33554432) // 67108864; h1 = h1 + c; h0 = h0 - c * 67108864
+  c = (h4 + 33554432) // 67108864; h5 = h5 + c; h4 = h4 - c * 67108864
+  c = (h1 + 16777216) // 33554432; h2 = h2 + c; h1 = h1 - c * 33554432
+  c = (h5 + 16777216) // 33554432; h6 = h6 + c; h5 = h5 - c * 33554432
+  c = (h2 + 33554432) // 67108864; h3 = h3 + c; h2 = h2 - c * 67108864
+  c = (h6 + 33554432) // 67108864; h7 = h7 + c; h6 = h6 - c * 67108864
+  c = (h3 + 16777216) // 33554432; h4 = h4 + c; h3 = h3 - c * 33554432
+  c = (h7 + 16777216) // 33554432; h8 = h8 + c; h7 = h7 - c * 33554432
+  c = (h4 + 33554432) // 67108864; h5 = h5 + c; h4 = h4 - c * 67108864
+  c = (h8 + 33554432) // 67108864; h9 = h9 + c; h8 = h8 - c * 67108864
+  c = (h9 + 16777216) // 33554432; h0 = h0 + c * 19; h9 = h9 - c * 33554432
+  c = (h0 + 33554432) // 67108864; h1 = h1 + c; h0 = h0 - c * 67108864
+  h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10] = h0, h1, h2, h3, h4, h5, h6, h7, h8, h9
+end
+
+return M
+
+end
+
+__modules["crypto.fe25519"] = function(require) -- src/crypto/fe25519.lua
+-- Field arithmetic in GF(2^255 - 19) for X25519 and Ed25519.
+--
+-- Elements are tables of ten signed integer limbs in radix 2^25.5 (limb i
+-- holds 26 bits for even i and 25 for odd i, at bit ceil(25.5 * i)), as in
+-- the public-domain ref10 code. Multiply and square are unrolled
+-- (crypto/fe25519_mul.lua, generated by tools/gen_fe25519.py) because the
+-- Q-SYS Core limits scripts by Lua instruction count.
+--
+-- Every operation writes its result into the first argument, which may alias
+-- an input. add and sub carry their result, so any chain of operations keeps
+-- limbs small enough that products cannot overflow 64-bit integers.
+-- invert and pow22523 each take about 60,000 instructions, under one task
+-- budget, so they run as single task units (INVERT_COST, POW22523_COST).
+
+local mul_gen = require("crypto.fe25519_mul")
+
+local M = {}
+
+M.mul = mul_gen.mul
+M.sq = mul_gen.sq
+local mul, sq = mul_gen.mul, mul_gen.sq
+
+-- Lua VM instructions per operation (measured with a count hook), for task
+-- cost accounting.
+M.MUL_COST = 315
+M.SQ_COST = 220
+M.ADD_COST = 160
+M.CSWAP_COST = 126
+M.INVERT_COST = 60000
+M.POW22523_COST = 60000
+M.TOBYTES_COST = 1200
+
+local WIDTH = { 26, 25, 26, 25, 26, 25, 26, 25, 26, 25 }
+
+function M.new(v)
+  return { v or 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+end
+
+function M.copy(h, f)
+  for i = 1, 10 do h[i] = f[i] end
+  return h
+end
+
+local function carry(h)
+  local h0, h1, h2, h3, h4, h5, h6, h7, h8, h9 = h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10]
+  local c
+  c = (h0 + 33554432) // 67108864; h1 = h1 + c; h0 = h0 - c * 67108864
+  c = (h4 + 33554432) // 67108864; h5 = h5 + c; h4 = h4 - c * 67108864
+  c = (h1 + 16777216) // 33554432; h2 = h2 + c; h1 = h1 - c * 33554432
+  c = (h5 + 16777216) // 33554432; h6 = h6 + c; h5 = h5 - c * 33554432
+  c = (h2 + 33554432) // 67108864; h3 = h3 + c; h2 = h2 - c * 67108864
+  c = (h6 + 33554432) // 67108864; h7 = h7 + c; h6 = h6 - c * 67108864
+  c = (h3 + 16777216) // 33554432; h4 = h4 + c; h3 = h3 - c * 33554432
+  c = (h7 + 16777216) // 33554432; h8 = h8 + c; h7 = h7 - c * 33554432
+  c = (h4 + 33554432) // 67108864; h5 = h5 + c; h4 = h4 - c * 67108864
+  c = (h8 + 33554432) // 67108864; h9 = h9 + c; h8 = h8 - c * 67108864
+  c = (h9 + 16777216) // 33554432; h0 = h0 + c * 19; h9 = h9 - c * 33554432
+  c = (h0 + 33554432) // 67108864; h1 = h1 + c; h0 = h0 - c * 67108864
+  h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10] = h0, h1, h2, h3, h4, h5, h6, h7, h8, h9
+  return h
+end
+
+function M.add(h, f, g)
+  for i = 1, 10 do h[i] = f[i] + g[i] end
+  return carry(h)
+end
+
+function M.sub(h, f, g)
+  for i = 1, 10 do h[i] = f[i] - g[i] end
+  return carry(h)
+end
+
+function M.neg(h, f)
+  for i = 1, 10 do h[i] = -f[i] end
+  return carry(h)
+end
+
+-- h = f * n for a small non-negative integer n (n < 2^20).
+function M.mul_small(h, f, n)
+  for i = 1, 10 do h[i] = f[i] * n end
+  return carry(h)
+end
+
+-- Swap f and g in constant time when b == 1; leave them when b == 0.
+function M.cswap(f, g, b)
+  local mask = -b
+  for i = 1, 10 do
+    local x = (f[i] ~ g[i]) & mask
+    f[i] = f[i] ~ x
+    g[i] = g[i] ~ x
+  end
+end
+
+-- 32 little-endian bytes -> element; the top bit is ignored.
+function M.frombytes(h, s)
+  local acc, nbits, pos = 0, 0, 1
+  for i = 1, 10 do
+    local w = WIDTH[i]
+    while nbits < w do
+      local byte = s:byte(pos)
+      if pos == 32 then byte = byte & 0x7f end
+      acc = acc | (byte << nbits)
+      nbits = nbits + 8
+      pos = pos + 1
+    end
+    h[i] = acc & ((1 << w) - 1)
+    acc = acc >> w
+    nbits = nbits - w
+  end
+  return h
+end
+
+-- Element -> 32 little-endian bytes, fully reduced mod p.
+function M.tobytes(f)
+  local h = carry(M.copy({}, f))
+  carry(h)
+  -- Make every limb non-negative and within its width.
+  for _ = 1, 2 do
+    for i = 1, 9 do
+      local w = WIDTH[i]
+      local c = h[i] // (1 << w) -- floor division: limbs may be negative
+      h[i] = h[i] - c * (1 << w)
+      h[i + 1] = h[i + 1] + c
+    end
+    local c = h[10] // (1 << 25)
+    h[10] = h[10] - c * (1 << 25)
+    h[1] = h[1] + 19 * c
+  end
+  -- Now 0 <= value < 2^255 + small; subtract p once if value >= p, by
+  -- adding 19 and checking for a carry out of bit 255.
+  local q = (h[1] + 19) >> 26
+  for i = 2, 10 do q = (h[i] + q) >> WIDTH[i] end
+  h[1] = h[1] + 19 * q
+  for i = 1, 9 do
+    local w = WIDTH[i]
+    local c = h[i] >> w
+    h[i] = h[i] & ((1 << w) - 1)
+    h[i + 1] = h[i + 1] + c
+  end
+  h[10] = h[10] & ((1 << 25) - 1)
+  -- Pack 255 bits.
+  local out, acc, nbits = {}, 0, 0
+  for i = 1, 10 do
+    acc = acc | (h[i] << nbits)
+    nbits = nbits + WIDTH[i]
+    while nbits >= 8 do
+      out[#out + 1] = string.char(acc & 0xff)
+      acc = acc >> 8
+      nbits = nbits - 8
+    end
+  end
+  out[#out + 1] = string.char(acc & 0xff)
+  return table.concat(out)
+end
+
+function M.isnegative(f)
+  return M.tobytes(f):byte(1) & 1
+end
+
+function M.iszero(f)
+  return M.tobytes(f) == ("\0"):rep(32)
+end
+
+function M.equal(f, g)
+  return M.tobytes(f) == M.tobytes(g)
+end
+
+-- n successive squarings of f into h.
+local function sqn(h, f, n)
+  sq(h, f)
+  for _ = 2, n do sq(h, h) end
+end
+
+-- h = z^(p - 2) = 1/z  (ref10 addition chain: 254 squarings, 11 multiplies)
+function M.invert(h, z)
+  local t0, t1, t2, t3 = M.new(), M.new(), M.new(), M.new()
+  sq(t0, z)                 -- 2
+  sqn(t1, t0, 2)            -- 8
+  mul(t1, z, t1)            -- 9
+  mul(t0, t0, t1)           -- 11
+  sq(t2, t0)                -- 22
+  mul(t1, t1, t2)           -- 2^5 - 1
+  sqn(t2, t1, 5)
+  mul(t1, t2, t1)           -- 2^10 - 1
+  sqn(t2, t1, 10)
+  mul(t2, t2, t1)           -- 2^20 - 1
+  sqn(t3, t2, 20)
+  mul(t2, t3, t2)           -- 2^40 - 1
+  sqn(t2, t2, 10)
+  mul(t1, t2, t1)           -- 2^50 - 1
+  sqn(t2, t1, 50)
+  mul(t2, t2, t1)           -- 2^100 - 1
+  sqn(t3, t2, 100)
+  mul(t2, t3, t2)           -- 2^200 - 1
+  sqn(t2, t2, 50)
+  mul(t1, t2, t1)           -- 2^250 - 1
+  sqn(t1, t1, 5)            -- 2^255 - 32
+  mul(h, t1, t0)            -- 2^255 - 21
+  return h
+end
+
+-- h = z^((p - 5) / 8) = z^(2^252 - 3), used for square roots.
+function M.pow22523(h, z)
+  local t0, t1, t2 = M.new(), M.new(), M.new()
+  sq(t0, z)                 -- 2
+  sqn(t1, t0, 2)            -- 8
+  mul(t1, z, t1)            -- 9
+  mul(t0, t0, t1)           -- 11
+  sq(t0, t0)                -- 22
+  mul(t0, t1, t0)           -- 2^5 - 1
+  sqn(t1, t0, 5)
+  mul(t0, t1, t0)           -- 2^10 - 1
+  sqn(t1, t0, 10)
+  mul(t1, t1, t0)           -- 2^20 - 1
+  sqn(t2, t1, 20)
+  mul(t1, t2, t1)           -- 2^40 - 1
+  sqn(t1, t1, 10)
+  mul(t0, t1, t0)           -- 2^50 - 1
+  sqn(t1, t0, 50)
+  mul(t1, t1, t0)           -- 2^100 - 1
+  sqn(t2, t1, 100)
+  mul(t1, t2, t1)           -- 2^200 - 1
+  sqn(t1, t1, 50)
+  mul(t0, t1, t0)           -- 2^250 - 1
+  sqn(t0, t0, 2)            -- 2^252 - 4
+  mul(h, t0, z)             -- 2^252 - 3
+  return h
+end
+
+return M
+
+end
+
+__modules["crypto.x25519"] = function(require) -- src/crypto/x25519.lua
+-- X25519 key agreement (RFC 7748), on crypto/fe25519. Keys are 32-byte
+-- strings; private keys are clamped internally.
+--
+--   x25519.public_key(private)            -> 32 bytes
+--   x25519.shared(private, peer_public)   -> 32 bytes
+--   x25519.public_key_task(private), x25519.shared_task(private, peer_public)
+--       the same as resumable tasks (see task.lua) for the Q-SYS Core
+
+local fe = require("crypto.fe25519")
+local task = require("task")
+
+local M = {}
+
+local mul, sq, add, sub, cswap = fe.mul, fe.sq, fe.add, fe.sub, fe.cswap
+
+-- Per ladder step: 5 multiplies, 4 squares, 9 adds/subs, 1 small multiply,
+-- 2 swaps, plus bit handling.
+local STEP_COST = 5 * fe.MUL_COST + 4 * fe.SQ_COST + 9 * fe.ADD_COST + 2 * fe.CSWAP_COST + 200
+
+local BASE = "\9" .. ("\0"):rep(31)
+
+-- RFC 7748 section 5 Montgomery ladder, one task unit per bit.
+local function scalarmult_task(k, u)
+  assert(#k == 32, "x25519: private key must be 32 bytes")
+  assert(#u == 32, "x25519: public key must be 32 bytes")
+  local kb = { k:byte(1, 32) }
+  kb[1] = kb[1] & 248
+  kb[32] = (kb[32] & 127) | 64
+
+  local x1 = fe.frombytes(fe.new(), u)
+  local x2, z2 = fe.new(1), fe.new(0)
+  local x3, z3 = fe.copy(fe.new(), x1), fe.new(1)
+  local a, aa, b, bb, e, c, d, da, cb = fe.new(), fe.new(), fe.new(), fe.new(),
+    fe.new(), fe.new(), fe.new(), fe.new(), fe.new()
+  local swap = 0
+
+  local function ladder_step(i)
+    local t = 255 - i -- bits 254 down to 0
+    local bit = (kb[(t >> 3) + 1] >> (t & 7)) & 1
+    swap = swap ~ bit
+    cswap(x2, x3, swap)
+    cswap(z2, z3, swap)
+    swap = bit
+
+    add(a, x2, z2); sq(aa, a)
+    sub(b, x2, z2); sq(bb, b)
+    sub(e, aa, bb)
+    add(c, x3, z3); sub(d, x3, z3)
+    mul(da, d, a); mul(cb, c, b)
+    add(x3, da, cb); sq(x3, x3)
+    sub(z3, da, cb); sq(z3, z3); mul(z3, z3, x1)
+    mul(x2, aa, bb)
+    fe.mul_small(z2, e, 121665); add(z2, z2, aa); mul(z2, z2, e)
+  end
+
+  return task.seq({
+    function() return task.loop(255, ladder_step, STEP_COST) end,
+    { function()
+        cswap(x2, x3, swap)
+        cswap(z2, z3, swap)
+        fe.invert(z2, z2)
+        mul(x2, x2, z2)
+        return fe.tobytes(x2)
+      end, fe.INVERT_COST + fe.TOBYTES_COST + 1000 },
+  })
+end
+
+function M.public_key_task(private) return scalarmult_task(private, BASE) end
+function M.shared_task(private, peer_public) return scalarmult_task(private, peer_public) end
+
+function M.public_key(private) return task.sync(M.public_key_task(private)) end
+function M.shared(private, peer_public) return task.sync(M.shared_task(private, peer_public)) end
+
+return M
+
+end
+
+__modules["crypto.ed25519"] = function(require) -- src/crypto/ed25519.lua
+-- Ed25519 signatures (RFC 8032), ported from TweetNaCl's crypto_sign
+-- (public domain) on top of crypto/fe25519 (ref10-style field arithmetic).
+-- Structure and names follow TweetNaCl so the two can be compared.
+--
+--   ed25519.public_key(seed32)            -> 32-byte public key
+--   ed25519.sign(seed32, msg)             -> 64-byte signature
+--   ed25519.verify(public32, msg, sig64)  -> boolean
+--   ed25519.public_key_task, ed25519.sign_task, ed25519.verify_task
+--       the same as resumable tasks (see task.lua) for the Q-SYS Core
+
+local sha512 = require("crypto.sha512")
+local fe = require("crypto.fe25519")
+local task = require("task")
+
+local function unhex(h)
+  return (h:gsub("..", function(b) return string.char(tonumber(b, 16)) end))
+end
+local function const(h) return fe.frombytes(fe.new(), unhex(h)) end
+
+local gf = fe.new
+local gf0 = fe.new(0)
+local gf1 = fe.new(1)
+local D = const("a3785913ca4deb75abd841414d0a700098e879777940c78c73fe6f2bee6c0352")
+local D2 = const("59f1b226949bd6eb56b183829a14e00030d1f3eef2808e19e7fcdf56dcd90624")
+local X = const("1ad5258f602d56c9b2a7259560c72c695cdcd6fd31e2a4c0fe536ecdd3366921")
+local Y = const("5866666666666666666666666666666666666666666666666666666666666666")
+local I = const("b0a00e4a271beec478e42fad0618432fa7d7fb3d99004d2b0bdfc14f8024832b")
+local A, Z, M, S = fe.add, fe.sub, fe.mul, fe.sq
+
+-- Instructions per point addition: 9 multiplies, 8 adds/subs, temporaries.
+local ADD_COST = 9 * fe.MUL_COST + 8 * fe.ADD_COST + 200
+-- Per scalar-multiplication bit: two additions and two 4-coordinate swaps.
+local BIT_COST = 2 * ADD_COST + 8 * fe.CSWAP_COST + 100
+-- Encoding a point: one inversion, two multiplies, one tobytes.
+local PACK_COST = fe.INVERT_COST + 2 * fe.MUL_COST + 2 * fe.TOBYTES_COST + 500
+-- reduce() of a 64-byte hash, and the sign step's 32x32 product plus modL.
+local REDUCE_COST = 25000
+local SIGN_S_COST = 45000
+-- Group order L, little-endian bytes.
+local L = {0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2,
+           0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10}
+
+local function set25519(r, a) fe.copy(r, a) end
+
+local function bytes_of(s)
+  local t = {}
+  for i = 1, #s do t[i] = s:byte(i) end
+  return t
+end
+
+local function string_of(t, n)
+  local c = {}
+  for i = 1, n do c[i] = string.char(t[i]) end
+  return table.concat(c)
+end
+
+local par25519 = fe.isnegative
+local function neq25519(a, b) return not fe.equal(a, b) end
+
+-- Point addition in extended coordinates; p = p + q.
+local function add(p, q)
+  local a, b, c, d, t, e, ff, g, h = gf(), gf(), gf(), gf(), gf(), gf(), gf(), gf(), gf()
+  Z(a, p[2], p[1]); Z(t, q[2], q[1]); M(a, a, t)
+  A(b, p[1], p[2]); A(t, q[1], q[2]); M(b, b, t)
+  M(c, p[4], q[4]); M(c, c, D2)
+  M(d, p[3], q[3]); A(d, d, d)
+  Z(e, b, a); Z(ff, d, c); A(g, d, c); A(h, b, a)
+  M(p[1], e, ff); M(p[2], h, g); M(p[3], g, ff); M(p[4], e, h)
+end
+
+local function cswap(p, q, b)
+  for i = 1, 4 do fe.cswap(p[i], q[i], b) end
+end
+
+-- Encode a point: y with the sign of x in the top bit. Returns 32 bytes.
+local function pack(p)
+  local tx, ty, zi = gf(), gf(), gf()
+  fe.invert(zi, p[3])
+  M(tx, p[1], zi)
+  M(ty, p[2], zi)
+  local r = fe.tobytes(ty)
+  return r:sub(1, 31) .. string.char(r:byte(32) ~ (par25519(tx) << 7))
+end
+
+-- Task: p = s * q, where s is a 32-byte little-endian scalar (byte table).
+-- One task unit per bit.
+local function scalarmult_task(p, q, s)
+  set25519(p[1], gf0); set25519(p[2], gf1); set25519(p[3], gf1); set25519(p[4], gf0)
+  return task.loop(256, function(n)
+    local i = 256 - n -- bits 255 down to 0
+    local b = (s[(i >> 3) + 1] >> (i & 7)) & 1
+    cswap(p, q, b)
+    add(q, p)
+    add(p, p)
+    cswap(p, q, b)
+  end, BIT_COST)
+end
+
+local function scalarbase_task(p, s)
+  local q = {gf(), gf(), gf(), gf()}
+  set25519(q[1], X); set25519(q[2], Y); set25519(q[3], gf1); M(q[4], X, Y)
+  return scalarmult_task(p, q, s)
+end
+
+local function point() return {gf(), gf(), gf(), gf()} end
+
+-- r[1..32] = x mod L, where x[1..64] holds signed 64-bit limbs of base 256.
+-- Uses floor division where TweetNaCl relies on arithmetic right shifts.
+local function modL(r, x)
+  for i = 64, 33, -1 do
+    local carry = 0
+    local j = i - 32
+    while j < i - 12 do
+      x[j] = x[j] + carry - 16 * x[i] * L[j - (i - 32) + 1]
+      carry = (x[j] + 128) // 256
+      x[j] = x[j] - carry * 256
+      j = j + 1
+    end
+    x[j] = x[j] + carry
+    x[i] = 0
+  end
+  local carry = 0
+  for j = 1, 32 do
+    x[j] = x[j] + carry - (x[32] // 16) * L[j]
+    carry = x[j] // 256
+    x[j] = x[j] & 255
+  end
+  for j = 1, 32 do x[j] = x[j] - carry * L[j] end
+  for i = 1, 32 do
+    x[i + 1] = (x[i + 1] or 0) + x[i] // 256
+    r[i] = x[i] & 255
+  end
+end
+
+-- Reduce a 64-byte little-endian hash modulo L.
+local function reduce(hash)
+  local x, r = {}, {}
+  for i = 1, 64 do x[i] = hash:byte(i) end
+  modL(r, x)
+  return r
+end
+
+local function expand(seed)
+  assert(#seed == 32, "ed25519: seed must be 32 bytes")
+  local d = bytes_of(sha512.digest(seed))
+  d[1] = d[1] & 248
+  d[32] = (d[32] & 127) | 64
+  return d
+end
+
+local ed25519 = {}
+
+local HASH = function(n) return sha512.cost(n) end
+
+function ed25519.public_key_task(seed)
+  local d, p = nil, point()
+  return task.seq({
+    { function() d = expand(seed) end, HASH(32) + 500 },
+    function() return scalarbase_task(p, d) end,
+    { function() return pack(p) end, PACK_COST },
+  })
+end
+
+function ed25519.sign_task(seed, msg)
+  local d, pk, r, Rs
+  local p = point()
+  return task.seq({
+    { function() d = expand(seed) end, HASH(32) + 500 },
+    function() return ed25519.public_key_task(seed) end,
+    { function(public)
+        pk = public
+        local prefix = string_of({table.unpack(d, 33, 64)}, 32)
+        r = reduce(sha512.digest(prefix .. msg))
+      end, HASH(32 + #msg) + REDUCE_COST },
+    function() return scalarbase_task(p, r) end,
+    { function() Rs = pack(p) end, PACK_COST },
+    { function()
+        local h = reduce(sha512.digest(Rs .. pk .. msg))
+        local x = {}
+        for i = 1, 64 do x[i] = 0 end
+        for i = 1, 32 do x[i] = r[i] end
+        for i = 1, 32 do
+          for j = 1, 32 do x[i + j - 1] = x[i + j - 1] + h[i] * d[j] end
+        end
+        local sc = {}
+        modL(sc, x)
+        return Rs .. string_of(sc, 32)
+      end, HASH(64 + #msg) + REDUCE_COST + SIGN_S_COST },
+  })
+end
+
+-- Decode a public key into -A (TweetNaCl unpackneg). Returns nil if invalid.
+local function unpackneg(pk)
+  local r = point()
+  local t, chk, num, den, den2, den4, den6 = gf(), gf(), gf(), gf(), gf(), gf(), gf()
+  set25519(r[3], gf1)
+  fe.frombytes(r[2], pk)
+  S(num, r[2])
+  M(den, num, D)
+  Z(num, num, r[3])
+  A(den, r[3], den)
+  S(den2, den)
+  S(den4, den2)
+  M(den6, den4, den2)
+  M(t, den6, num)
+  M(t, t, den)
+  fe.pow22523(t, t)
+  M(t, t, num)
+  M(t, t, den)
+  M(t, t, den)
+  M(r[1], t, den)
+  S(chk, r[1]); M(chk, chk, den)
+  if neq25519(chk, num) then M(r[1], r[1], I) end
+  S(chk, r[1]); M(chk, chk, den)
+  if neq25519(chk, num) then return nil end
+  if par25519(r[1]) == (pk:byte(32) >> 7) then Z(r[1], gf0, r[1]) end
+  M(r[4], r[1], r[2])
+  return r
+end
+
+-- True if the 32-byte little-endian scalar is < L.
+local function scalar_is_canonical(s)
+  for i = 32, 1, -1 do
+    local b = s:byte(i)
+    if b < L[i] then return true end
+    if b > L[i] then return false end
+  end
+  return false -- equal to L
+end
+
+function ed25519.verify_task(public, msg, sig)
+  if type(sig) ~= "string" or #sig ~= 64 or type(public) ~= "string" or #public ~= 32 then
+    return task.value(false)
+  end
+  local Rs, Ss = sig:sub(1, 32), sig:sub(33, 64)
+  if not scalar_is_canonical(Ss) then return task.value(false) end
+  local q, h
+  local p, sb = point(), point()
+  local invalid = false
+  return task.seq({
+    { function()
+        q = unpackneg(public)
+        if not q then invalid = true; return end
+        h = reduce(sha512.digest(Rs .. public .. msg))
+      end, fe.POW22523_COST + 20 * fe.MUL_COST + 6 * fe.TOBYTES_COST + HASH(64 + #msg) + REDUCE_COST },
+    function()
+      if invalid then return end
+      return scalarmult_task(p, q, h)
+    end,
+    function()
+      if invalid then return end
+      return scalarbase_task(sb, bytes_of(Ss))
+    end,
+    { function()
+        if invalid then return false end
+        add(p, sb)
+        return pack(p) == Rs
+      end, ADD_COST + PACK_COST },
+  })
+end
+
+function ed25519.public_key(seed) return task.sync(ed25519.public_key_task(seed)) end
+function ed25519.sign(seed, msg) return task.sync(ed25519.sign_task(seed, msg)) end
+function ed25519.verify(public, msg, sig) return task.sync(ed25519.verify_task(public, msg, sig)) end
+
+return ed25519
+
+end
+
+__modules["crypto.bigint"] = function(require) -- src/crypto/bigint.lua
+-- Unsigned big integers sized for SRP-6a over the RFC 5054 3072-bit group.
+--
+-- Numbers are little-endian arrays of 30-bit limbs, kept normalized (no
+-- high zero limbs; zero is {0}). A limb product is under 2^60, so the
+-- Montgomery inner step t + a*b + m*n + carry stays under 2^62, inside Lua's
+-- signed 64-bit integers.
+--
+-- The Montgomery operations also come as resumable tasks (see task.lua) that
+-- do one row of a multiplication per unit, so SRP fits the Q-SYS Core's
+-- per-callback instruction cap.
+--
+-- Only what SRP needs is here: byte conversion, add, sub, compare, plain
+-- multiply, and Montgomery modular multiply/exponentiate. There is no
+-- general division; modular inputs must already be below the modulus.
+--
+--   bigint.from_bytes(be)          bigint.to_bytes(n)  (minimal, "\0" for 0)
+--   bigint.to_bytes_padded(n, len) bigint.cmp(a, b) -> -1 | 0 | 1
+--   bigint.add(a, b)  bigint.sub(a, b) (a >= b)  bigint.mul(a, b)
+--   local ctx = bigint.mont(N_bytes)          (N odd)
+--   ctx:modmul(a, b)                -> a*b mod N        (a, b < N)
+--   ctx:modpow(base, exp)           -> base^exp mod N   (base < N)
+--   bigint.mont_task(N_bytes), ctx:modmul_task(a, b), ctx:modpow_task(base, exp)
+--       the same as tasks; .result holds the value when done
+
+local task = require("task")
+
+local M = {}
+
+local BITS = 30
+local MASK = (1 << BITS) - 1
+
+local function normalize(n)
+  local i = #n
+  while i > 1 and n[i] == 0 do n[i] = nil; i = i - 1 end
+  if i == 0 then n[1] = 0 end
+  return n
+end
+
+function M.from_bytes(s)
+  local n, acc, nbits, k = {}, 0, 0, 1
+  for i = #s, 1, -1 do
+    acc = acc | (s:byte(i) << nbits)
+    nbits = nbits + 8
+    if nbits >= BITS then
+      n[k] = acc & MASK; k = k + 1
+      acc = acc >> BITS
+      nbits = nbits - BITS
+    end
+  end
+  if nbits > 0 then n[k] = acc end
+  return normalize(n)
+end
+
+function M.to_bytes_padded(n, len)
+  local out, acc, nbits = {}, 0, 0
+  for i = 1, #n do
+    acc = acc | (n[i] << nbits)
+    nbits = nbits + BITS
+    while nbits >= 8 do
+      out[#out + 1] = acc & 0xff
+      acc = acc >> 8
+      nbits = nbits - 8
+    end
+  end
+  while nbits > 0 do
+    out[#out + 1] = acc & 0xff
+    acc = acc >> 8
+    nbits = nbits - 8
+  end
+  local k = #out
+  while k > 1 and out[k] == 0 do out[k] = nil; k = k - 1 end
+  local chars = {}
+  for i = k, 1, -1 do chars[#chars + 1] = string.char(out[i]) end
+  local s = table.concat(chars)
+  if len then
+    if #s > len then error("bigint: value does not fit in " .. len .. " bytes") end
+    s = ("\0"):rep(len - #s) .. s
+  end
+  return s
+end
+
+function M.to_bytes(n) return M.to_bytes_padded(n, nil) end
+
+function M.cmp(a, b)
+  a, b = normalize({table.unpack(a)}), normalize({table.unpack(b)})
+  if #a ~= #b then return #a < #b and -1 or 1 end
+  for i = #a, 1, -1 do
+    if a[i] ~= b[i] then return a[i] < b[i] and -1 or 1 end
+  end
+  return 0
+end
+
+function M.add(a, b)
+  local r, carry = {}, 0
+  for i = 1, math.max(#a, #b) do
+    local s = (a[i] or 0) + (b[i] or 0) + carry
+    r[i] = s & MASK
+    carry = s >> BITS
+  end
+  if carry > 0 then r[#r + 1] = carry end
+  return normalize(r)
+end
+
+function M.sub(a, b)
+  local r, borrow = {}, 0
+  for i = 1, #a do
+    local s = a[i] - (b[i] or 0) - borrow
+    if s < 0 then s = s + (1 << BITS); borrow = 1 else borrow = 0 end
+    r[i] = s
+  end
+  for i = #a + 1, #b do
+    if b[i] ~= 0 then borrow = 1 end
+  end
+  if borrow ~= 0 then error("bigint: sub would go negative") end
+  return normalize(r)
+end
+
+function M.mul(a, b)
+  local r = {}
+  for i = 1, #a + #b do r[i] = 0 end
+  for i = 1, #a do
+    local ai, carry = a[i], 0
+    for j = 1, #b do
+      local s = r[i + j - 1] + ai * b[j] + carry
+      r[i + j - 1] = s & MASK
+      carry = s >> BITS
+    end
+    r[i + #b] = r[i + #b] + carry
+  end
+  return normalize(r)
+end
+
+---------------------------------------------------------------- Montgomery
+
+local Mont = {}
+Mont.__index = Mont
+
+-- Pad n to exactly k limbs (n must have at most k significant limbs).
+local function fixed(n, k)
+  local r = {}
+  for i = 1, k do r[i] = n[i] or 0 end
+  for i = k + 1, #n do
+    if n[i] ~= 0 then error("bigint: operand larger than modulus width") end
+  end
+  return r
+end
+
+-- r >= N ? (both k-limb arrays, r may carry an extra high limb at k+1)
+local function geq(r, N, k)
+  if (r[k + 1] or 0) ~= 0 then return true end
+  for i = k, 1, -1 do
+    if r[i] ~= N[i] then return r[i] > N[i] end
+  end
+  return true
+end
+
+local function sub_in_place(r, N, k)
+  local borrow = 0
+  for i = 1, k do
+    local s = r[i] - N[i] - borrow
+    if s < 0 then s = s + (1 << BITS); borrow = 1 else borrow = 0 end
+    r[i] = s
+  end
+  r[k + 1] = (r[k + 1] or 0) - borrow
+end
+
+-- Lua VM instructions per Montgomery row, per limb (measured), for tasks.
+local ROW_COST_PER_LIMB = 16
+
+-- One row of a Montgomery product (CIOS with the multiply and reduce loops
+-- fused): t = (t + a[i] * b + m * N) / 2^30. t has k + 1 limbs.
+local function mont_row(t, ai, b, N, k, n0)
+  local s = t[1] + ai * b[1]
+  local m = ((s & MASK) * n0) & MASK
+  local C = (s + m * N[1]) >> BITS
+  for j = 2, k do
+    s = t[j] + ai * b[j] + m * N[j] + C
+    t[j - 1] = s & MASK
+    C = s >> BITS
+  end
+  s = t[k + 1] + C
+  t[k] = s & MASK
+  t[k + 1] = s >> BITS
+end
+
+local function mont_finish(t, N, k)
+  if geq(t, N, k) then sub_in_place(t, N, k) end
+  t[k + 1] = nil
+  return t
+end
+
+-- Montgomery product a*b*R^-1 mod N, with R = 2^(30k). a, b are k-limb
+-- arrays < N. Returns a new k-limb array < N.
+function Mont:mul(a, b)
+  local N, k, n0 = self.N, self.k, self.n0
+  local t = {}
+  for i = 1, k + 1 do t[i] = 0 end
+  for i = 1, k do mont_row(t, a[i], b, N, k, n0) end
+  return mont_finish(t, N, k)
+end
+
+-- The same as a task: one row per unit.
+function Mont:mul_task(a, b)
+  local N, k, n0 = self.N, self.k, self.n0
+  local t = {}
+  for i = 1, k + 1 do t[i] = 0 end
+  local i = 1
+  local row_cost = self.row_cost
+  local tk
+  tk = task.new(function(_, budget)
+    local used = 0
+    while i <= k do
+      if not task.fits(used, row_cost, budget) then return used, false end
+      mont_row(t, a[i], b, N, k, n0)
+      used = used + row_cost
+      i = i + 1
+    end
+    tk.result = mont_finish(t, N, k)
+    return used + 20 * k, true
+  end)
+  return tk
+end
+
+-- Context setup: n0 = -N^-1 mod 2^30, and R^2 mod N by 2 * 30k doublings of
+-- 1 with conditional subtraction (no general division needed).
+function M.mont_task(N_bytes)
+  local N = M.from_bytes(N_bytes)
+  if N[1] & 1 == 0 then error("bigint: modulus must be odd") end
+  local k = #N
+  local ctx = setmetatable({N = N, k = k, row_cost = ROW_COST_PER_LIMB * k}, Mont)
+
+  -- Newton iteration: each step doubles the number of correct low bits.
+  local inv = 1
+  for _ = 1, 5 do inv = (inv * (2 - N[1] * inv)) & MASK end
+  ctx.n0 = (-inv) & MASK
+
+  local r = fixed({1}, k)
+  local function double()
+    local carry = 0
+    for i = 1, k do
+      local s = (r[i] << 1) | carry
+      r[i] = s & MASK
+      carry = s >> BITS
+    end
+    r[k + 1] = carry
+    if geq(r, N, k) then sub_in_place(r, N, k) end
+    r[k + 1] = nil
+  end
+  return task.seq({
+    function() return task.loop(2 * BITS * k, double, 16 * k) end,
+    function()
+      ctx.R2 = r
+      ctx.one = fixed({1}, k)
+      return ctx
+    end,
+  })
+end
+
+function M.mont(N_bytes) return task.sync(M.mont_task(N_bytes)) end
+
+-- Runs a list of operations on named slots: {"mul", dst, a, b} is a
+-- Montgomery product (as a row-by-row task), {"copy", dst, src} a copy.
+local function ops_task(ctx, slots, ops)
+  local i, current = 1, nil
+  return task.new(function(_, budget)
+    local used = 0
+    while i <= #ops do
+      local op = ops[i]
+      if op[1] == "copy" then
+        slots[op[2]] = slots[op[3]]
+        used = used + 10
+        i = i + 1
+      else
+        current = current or ctx:mul_task(slots[op[3]], slots[op[4]])
+        local u, done = current:run(budget - used)
+        used = used + u
+        if not done then return used, false end
+        slots[op[2]] = current.result
+        current = nil
+        i = i + 1
+      end
+      if used >= budget and i <= #ops then return used, false end
+    end
+    return used, true
+  end)
+end
+
+-- a*b mod N = Mont(Mont(a, b), R^2).
+function Mont:modmul_task(a, b)
+  local slots = { a = fixed(a, self.k), b = fixed(b, self.k), R2 = self.R2 }
+  return task.seq({
+    function() return ops_task(self, slots, { { "mul", "ab", "a", "b" }, { "mul", "r", "ab", "R2" } }) end,
+    function() return normalize(slots.r) end,
+  })
+end
+
+function Mont:modmul(a, b) return task.sync(self:modmul_task(a, b)) end
+
+-- Fixed 4-bit window exponentiation: about bits + bits/4 + 15 Montgomery
+-- products instead of about 1.5 * bits for plain square-and-multiply.
+function Mont:modpow_task(base, exp)
+  local k = self.k
+  local slots = { base = fixed(base, k), R2 = self.R2, one = self.one }
+  local ops = {
+    { "mul", 0, "one", "R2" },  -- 1 in Montgomery form
+    { "mul", 1, "base", "R2" }, -- base in Montgomery form
+  }
+  for w = 2, 15 do ops[#ops + 1] = { "mul", w, w - 1, 1 } end
+
+  -- 4-bit windows of the exponent from the top; window w covers bits
+  -- 4w .. 4w+3 (limbs are 30 bits, so a window may span two limbs).
+  local function window(w)
+    local v = 0
+    for b = 3, 0, -1 do
+      local pos = 4 * w + b
+      local limb = exp[pos // BITS + 1] or 0
+      v = (v << 1) | ((limb >> (pos % BITS)) & 1)
+    end
+    return v
+  end
+  local started = false
+  for w = (#exp * BITS + 3) // 4 - 1, 0, -1 do
+    local v = window(w)
+    if started then
+      for _ = 1, 4 do ops[#ops + 1] = { "mul", "x", "x", "x" } end
+      if v ~= 0 then ops[#ops + 1] = { "mul", "x", "x", v } end
+    elseif v ~= 0 then
+      ops[#ops + 1] = { "copy", "x", v }
+      started = true
+    end
+  end
+  if not started then ops[#ops + 1] = { "copy", "x", 0 } end
+  ops[#ops + 1] = { "mul", "result", "x", "one" } -- leave Montgomery form
+
+  return task.seq({
+    function() return ops_task(self, slots, ops) end,
+    function() return normalize(slots.result) end,
+  })
+end
+
+function Mont:modpow(base, exp) return task.sync(self:modpow_task(base, exp)) end
+
+return M
+
+end
+
+__modules["crypto.srp"] = function(require) -- src/crypto/srp.lua
+-- SRP-6a client for HomeKit-style pair-setup: RFC 5054 3072-bit group,
+-- generator 5, SHA-512. Byte-for-byte compatible with srptools 1.0.1 as
+-- pyatv uses it, which differs from a "padded" SRP in places: wherever
+-- srptools hashes an integer it uses minimal big-endian bytes (no leading
+-- zeros). Only k and u use padding to the 384-byte modulus width.
+--
+--   local c = srp.client("Pair-Setup", pin, a_bytes)  -- a: 32 random bytes
+--   c:public_key()                -> A, minimal big-endian bytes (as pyatv sends)
+--   c:process(B, salt)            -> M1 (64 bytes), or nil, "invalid B"
+--                                    also sets c.K (64-byte session key)
+--   c:verify_server(M2)           -> true if the Apple TV's proof matches
+--   srp.client_task(...), c:process_task(B, salt)
+--       the same as resumable tasks (see task.lua) for the Q-SYS Core; the
+--       process task's result is M1, or false with c.err set
+--
+-- Values:  k  = H(N | PAD(g))           x = H(salt | H(I ":" P))
+--          u  = H(PAD(A) | PAD(B))      S = (B - k*g^x)^(a + u*x) mod N
+--          K  = H(S)
+--          M1 = H(H(N) xor H(g) | H(I) | salt | A | B | K)
+--          M2 = H(A | M1 | K)
+
+local bigint = require("crypto.bigint")
+local sha512 = require("crypto.sha512")
+local task = require("task")
+
+local H = sha512.digest
+
+local M = {}
+
+local N_HEX = "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74"
+  .. "020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F1437"
+  .. "4FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"
+  .. "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3DC2007CB8A163BF05"
+  .. "98DA48361C55D39A69163FA8FD24CF5F83655D23DCA3AD961C62F356208552BB"
+  .. "9ED529077096966D670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B"
+  .. "E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9DE2BCBF695581718"
+  .. "3995497CEA956AE515D2261898FA051015728E5A8AAAC42DAD33170D04507A33"
+  .. "A85521ABDF1CBA64ECFB850458DBEF0A8AEA71575D060C7DB3970F85A6E1E4C7"
+  .. "ABF5AE8CDB0933D71E8C94E04A25619DCEE3D2261AD2EE6BF12FFA06D98A0864"
+  .. "D87602733EC86A64521F2B18177B200CBBE117577A615D6C770988C0BAD946E2"
+  .. "08E24FA074E5AB3143DB5BFCE0FD108E4B82D120A93AD2CAFFFFFFFFFFFFFFFF"
+
+M.N = (N_HEX:gsub("..", function(b) return string.char(tonumber(b, 16)) end))
+local N_LEN = #M.N -- 384
+local G = "\5"
+
+local N = bigint.from_bytes(M.N)
+local g = bigint.from_bytes(G)
+local ctx -- Montgomery context, built on first use (takes a few ms)
+
+local function pad(s) return ("\0"):rep(N_LEN - #s) .. s end
+local function strip(s)
+  local rest = s:match("^\0*(.-)$")
+  return rest ~= "" and rest or "\0"
+end
+local function minimal(n) return bigint.to_bytes(n) end
+
+local function xor(a, b)
+  local out = {}
+  for i = 1, #a do out[i] = string.char(a:byte(i) ~ b:byte(i)) end
+  return table.concat(out)
+end
+
+local Client = {}
+Client.__index = Client
+
+function M.client_task(username, password, a_bytes)
+  local self = setmetatable({}, Client)
+  self.I = username
+  self.P = tostring(password)
+  self.a = bigint.from_bytes(a_bytes)
+  return task.seq({
+    function() if not ctx then return bigint.mont_task(M.N) end end,
+    function(new_ctx)
+      ctx = ctx or new_ctx
+      return ctx:modpow_task(g, self.a)
+    end,
+    function(A)
+      self.A = A
+      return self
+    end,
+  })
+end
+
+function M.client(username, password, a_bytes)
+  return task.sync(M.client_task(username, password, a_bytes))
+end
+
+function Client:public_key()
+  return minimal(self.A)
+end
+
+function Client:process_task(B_bytes, salt)
+  local B = bigint.from_bytes(B_bytes)
+  if bigint.cmp(B, {0}) == 0 or bigint.cmp(B, N) >= 0 then
+    self.err = "invalid B"
+    return task.value(false)
+  end
+  local A_min, B_min = minimal(self.A), minimal(B)
+  local k, x, u, kv
+  local HASH = sha512.cost
+  return task.seq({
+    { function()
+        k = bigint.from_bytes(H(M.N .. pad(G)))
+        x = bigint.from_bytes(H(salt .. H(self.I .. ":" .. self.P)))
+        u = bigint.from_bytes(H(pad(A_min) .. pad(B_min)))
+      end, 2 * HASH(2 * N_LEN) + 2 * HASH(64) + 5000 },
+    -- v = g^x, then k * v mod N
+    function() return ctx:modpow_task(g, x) end,
+    function(v) return ctx:modmul_task(k, v) end,
+    -- S = (B - k * v)^(a + u * x) mod N
+    { function(result)
+        kv = result
+        local base
+        if bigint.cmp(B, kv) >= 0 then
+          base = bigint.sub(B, kv)
+        else
+          base = bigint.sub(bigint.add(B, N), kv)
+        end
+        return ctx:modpow_task(base, bigint.add(self.a, bigint.mul(u, x)))
+      end, 40000 },
+    { function(S)
+        self.K = H(minimal(S))
+        local hn_xor_hg = strip(xor(H(M.N), H(G)))
+        self.M1 = H(hn_xor_hg .. strip(H(self.I)) .. salt .. A_min .. B_min .. self.K)
+        return self.M1
+      end, 4 * HASH(N_LEN) + HASH(4 * N_LEN) + 10000 },
+  })
+end
+
+function Client:process(B_bytes, salt)
+  local m1 = task.sync(self:process_task(B_bytes, salt))
+  if not m1 then return nil, self.err end
+  return m1
+end
+
+function Client:verify_server(M2)
+  if not self.M1 then return false end
+  local expected = H(minimal(self.A) .. self.M1 .. self.K)
+  if #M2 ~= #expected then return false end
+  local diff = 0
+  for i = 1, #expected do diff = diff | (expected:byte(i) ~ M2:byte(i)) end
+  return diff == 0
+end
+
+return M
+
+end
+
+__modules["codec.tlv8"] = function(require) -- src/codec/tlv8.lua
+-- TLV8 as used by HomeKit-style pairing: 1-byte type, 1-byte length, value.
+-- Values longer than 255 bytes are split into consecutive items of the same
+-- type; decoding joins repeated types back together (as pyatv does).
+--
+--   tlv8.encode({ {type, value}, ... }) -> bytes   (items encoded in order)
+--   tlv8.decode(bytes) -> { [type] = value }, or nil, error
+
+local M = {}
+
+M.T = {
+  method = 0x00, identifier = 0x01, salt = 0x02, public_key = 0x03,
+  proof = 0x04, encrypted_data = 0x05, state = 0x06, error = 0x07,
+  backoff = 0x08, signature = 0x0A, name = 0x11, flags = 0x13,
+}
+
+function M.encode(items)
+  local out = {}
+  for _, item in ipairs(items) do
+    local tag, value = item[1], item[2]
+    assert(tag >= 0 and tag <= 255, "tlv8: type must be 0..255")
+    if #value == 0 then
+      out[#out + 1] = string.char(tag, 0)
+    else
+      for pos = 1, #value, 255 do
+        local chunk = value:sub(pos, pos + 254)
+        out[#out + 1] = string.char(tag, #chunk) .. chunk
+      end
+    end
+  end
+  return table.concat(out)
+end
+
+function M.decode(data)
+  local result, pos = {}, 1
+  while pos <= #data do
+    if pos + 1 > #data then return nil, "tlv8: truncated header" end
+    local tag, len = data:byte(pos, pos + 1)
+    if pos + 1 + len > #data then return nil, "tlv8: truncated value" end
+    local value = data:sub(pos + 2, pos + 1 + len)
+    result[tag] = (result[tag] or "") .. value
+    pos = pos + 2 + len
+  end
+  return result
+end
+
+return M
+
+end
+
+__modules["codec.opack"] = function(require) -- src/codec/opack.lua
+-- OPACK, Apple's compact binary serialization used by the Companion protocol.
+-- Follows pyatv's support/opack.py (the reference), with two deliberate
+-- differences:
+--   * The encoder never emits back-references (0xA0-0xC4). Every decoder must
+--     accept unreferenced data, and pyatv's encoder and decoder disagree on
+--     how references are numbered once a container precedes a repeat.
+--   * The decoder only accepts tags OPACK defines; pyatv treats 0xF0-0xFF as
+--     dictionaries and 0x34 as a 16-byte integer.
+--
+-- Lua representation:
+--   null            opack.null
+--   true / false    boolean
+--   integer         Lua integer (negative = two's-complement uint64);
+--                   a non-minimal encoding decodes as opack.sized(v, n)
+--   float           Lua float (always encoded as a double, 0x36)
+--   string          Lua string (UTF-8 text)
+--   bytes           opack.bytes(s)   -> { data = s }
+--   UUID            opack.uuid(s16)  -> { data = s16 }
+--   array           opack.array{...}, or a plain table with keys 1..n
+--   dictionary      opack.dict() (keeps insertion order), or any other plain
+--                   table (encoded with keys sorted: strings, then numbers)
+--
+--   opack.encode(value) -> bytes
+--   opack.decode(bytes) -> value, rest   or   nil, error
+--   opack.kind(v)  -> "null" | "bool" | "int" | "float" | "string" | "bytes"
+--                     | "uuid" | "array" | "dict"
+--   opack.int(v)   -> number, for a plain or sized integer
+--   opack.pairs(d) -> iterator over a dictionary in key order
+
+local M = {}
+
+local NullMT = { __name = "opack.null", __tostring = function() return "opack.null" end }
+local BytesMT = { __name = "opack.bytes" }
+local UuidMT = { __name = "opack.uuid" }
+local SizedMT = { __name = "opack.sized" }
+local ArrayMT = { __name = "opack.array" }
+local DictMT = { __name = "opack.dict" }
+
+M.null = setmetatable({}, NullMT)
+
+function M.bytes(s) return setmetatable({ data = s }, BytesMT) end
+
+function M.uuid(s)
+  assert(#s == 16, "opack: uuid must be 16 bytes")
+  return setmetatable({ data = s }, UuidMT)
+end
+
+function M.sized(value, size)
+  assert(size == 1 or size == 2 or size == 4 or size == 8, "opack: size must be 1, 2, 4 or 8")
+  return setmetatable({ value = value, size = size }, SizedMT)
+end
+
+function M.array(t) return setmetatable(t or {}, ArrayMT) end
+
+-- Ordered dictionary: key order is kept in a side table so that the dict
+-- itself only holds its entries and reads like a plain table (d._i).
+local key_order = setmetatable({}, { __mode = "k" })
+
+DictMT.__newindex = function(d, k, v)
+  local order = key_order[d]
+  order[#order + 1] = k
+  rawset(d, k, v)
+end
+
+function M.dict()
+  local d = setmetatable({}, DictMT)
+  key_order[d] = {}
+  return d
+end
+
+function M.pairs(d)
+  local order = key_order[d]
+  if not order then return pairs(d) end
+  local i, seen = 0, {}
+  return function()
+    while true do
+      i = i + 1
+      local k = order[i]
+      if k == nil then return nil end
+      local v = rawget(d, k)
+      if v ~= nil and not seen[k] then
+        seen[k] = true
+        return k, v
+      end
+    end
+  end
+end
+
+local function is_sequence(t)
+  local n = 0
+  for _ in pairs(t) do n = n + 1 end
+  if n == 0 then return false end
+  for i = 1, n do if t[i] == nil then return false end end
+  return true
+end
+
+function M.kind(v)
+  local ty = type(v)
+  if ty == "boolean" then return "bool" end
+  if ty == "string" then return "string" end
+  if ty == "number" then return math.type(v) == "integer" and "int" or "float" end
+  if ty == "table" then
+    local mt = getmetatable(v)
+    if mt == NullMT then return "null" end
+    if mt == BytesMT then return "bytes" end
+    if mt == UuidMT then return "uuid" end
+    if mt == SizedMT then return "int" end
+    if mt == ArrayMT then return "array" end
+    if mt == DictMT then return "dict" end
+    if mt == nil then return is_sequence(v) and "array" or "dict" end
+  end
+  return nil
+end
+
+function M.int(v)
+  if getmetatable(v) == SizedMT then return v.value end
+  return v
+end
+
+---------------------------------------------------------------- encode
+
+local INT_TAG = { [1] = 0x30, [2] = 0x31, [4] = 0x32, [8] = 0x33 }
+local LE_FMT = { [1] = "<I1", [2] = "<I2", [3] = "<I3", [4] = "<I4", [8] = "<I8" }
+
+local function sorted_keys(t)
+  local keys = {}
+  for k in pairs(t) do keys[#keys + 1] = k end
+  table.sort(keys, function(a, b)
+    local ta, tb = type(a), type(b)
+    if ta ~= tb then return ta == "string" end
+    return a < b
+  end)
+  return keys
+end
+
+local encode
+
+local function encode_int(v, out)
+  if v >= 0 and v < 0x28 then
+    out[#out + 1] = string.char(v + 8)
+  elseif v >= 0 and v <= 0xFF then
+    out[#out + 1] = "\x30" .. string.pack("<I1", v)
+  elseif v >= 0 and v <= 0xFFFF then
+    out[#out + 1] = "\x31" .. string.pack("<I2", v)
+  elseif v >= 0 and v <= 0xFFFFFFFF then
+    out[#out + 1] = "\x32" .. string.pack("<I4", v)
+  else
+    out[#out + 1] = "\x33" .. string.pack("<i8", v)
+  end
+end
+
+local function encode_len(small_base, small_max, sizes, len)
+  if len <= small_max then return string.char(small_base + len) end
+  for _, s in ipairs(sizes) do
+    if len < (1 << (8 * s[2])) then return string.char(s[1]) .. string.pack(LE_FMT[s[2]], len) end
+  end
+  error("opack: value too long")
+end
+
+local STR_SIZES = { { 0x61, 1 }, { 0x62, 2 }, { 0x63, 3 }, { 0x64, 4 } }
+local BYTES_SIZES = { { 0x91, 1 }, { 0x92, 2 }, { 0x93, 4 }, { 0x94, 8 } }
+
+encode = function(v, out)
+  local kind = M.kind(v)
+  if kind == "null" then
+    out[#out + 1] = "\4"
+  elseif kind == "bool" then
+    out[#out + 1] = v and "\1" or "\2"
+  elseif kind == "int" then
+    if getmetatable(v) == SizedMT then
+      out[#out + 1] = string.char(INT_TAG[v.size]) .. string.pack(v.size == 8 and "<i8" or LE_FMT[v.size], v.value)
+    else
+      encode_int(v, out)
+    end
+  elseif kind == "float" then
+    out[#out + 1] = "\x36" .. string.pack("<d", v)
+  elseif kind == "string" then
+    out[#out + 1] = encode_len(0x40, 0x20, STR_SIZES, #v) .. v
+  elseif kind == "bytes" then
+    out[#out + 1] = encode_len(0x70, 0x20, BYTES_SIZES, #v.data) .. v.data
+  elseif kind == "uuid" then
+    out[#out + 1] = "\5" .. v.data
+  elseif kind == "array" then
+    local n = #v
+    out[#out + 1] = string.char(0xD0 + math.min(n, 15))
+    for i = 1, n do encode(v[i], out) end
+    if n >= 15 then out[#out + 1] = "\3" end
+  elseif kind == "dict" then
+    local keys = {}
+    if getmetatable(v) == DictMT then
+      for k in M.pairs(v) do keys[#keys + 1] = k end
+    else
+      keys = sorted_keys(v)
+    end
+    out[#out + 1] = string.char(0xE0 + math.min(#keys, 15))
+    for _, k in ipairs(keys) do
+      encode(k, out)
+      encode(v[k], out)
+    end
+    if #keys >= 15 then out[#out + 1] = "\3" end
+  else
+    error("opack: cannot encode " .. type(v))
+  end
+end
+
+function M.encode(value)
+  local out = {}
+  encode(value, out)
+  return table.concat(out)
+end
+
+---------------------------------------------------------------- decode
+
+-- Each decoder returns value, next_pos; or raises a string error that
+-- M.decode turns into nil, error.
+
+local function need(data, pos, n)
+  if pos + n - 1 > #data then error("opack: truncated input", 0) end
+end
+
+-- The reference table holds decoded values in order (pyatv rules: not
+-- booleans, null, inline integers, arrays or dictionaries), deduplicated.
+local function remember(refs, kind, raw, value)
+  local key = kind .. ":" .. raw
+  if not refs.seen[key] then
+    refs.seen[key] = true
+    refs[#refs + 1] = value
+  end
+end
+
+local decode_at
+
+decode_at = function(data, pos, refs)
+  need(data, pos, 1)
+  local tag = data:byte(pos)
+  pos = pos + 1
+
+  if tag == 0x01 then return true, pos end
+  if tag == 0x02 then return false, pos end
+  if tag == 0x04 then return M.null, pos end
+
+  if tag == 0x05 then
+    need(data, pos, 16)
+    local raw = data:sub(pos, pos + 15)
+    local v = M.uuid(raw)
+    remember(refs, "uuid", raw, v)
+    return v, pos + 16
+  end
+
+  if tag == 0x06 then -- absolute time; pyatv reads it as an integer
+    need(data, pos, 8)
+    local v = string.unpack("<i8", data, pos)
+    remember(refs, "int", tostring(v), v)
+    return v, pos + 8
+  end
+
+  if tag >= 0x08 and tag <= 0x2F then return tag - 8, pos end
+
+  if tag >= 0x30 and tag <= 0x33 then
+    local size = 1 << (tag - 0x30)
+    need(data, pos, size)
+    local v = string.unpack(size == 8 and "<i8" or LE_FMT[size], data, pos)
+    local minimal = M.encode(v)
+    local result = v
+    if #minimal ~= size + 1 or minimal:byte(1) ~= tag then result = M.sized(v, size) end
+    remember(refs, "int", tostring(v), result)
+    return result, pos + size
+  end
+
+  if tag == 0x35 or tag == 0x36 then
+    local size = tag == 0x35 and 4 or 8
+    need(data, pos, size)
+    local v = string.unpack(tag == 0x35 and "<f" or "<d", data, pos)
+    remember(refs, "float", tostring(v), v)
+    return v, pos + size
+  end
+
+  if tag >= 0x40 and tag <= 0x64 then
+    local len
+    if tag <= 0x60 then
+      len = tag - 0x40
+    else
+      local n = tag - 0x60
+      need(data, pos, n)
+      len = string.unpack(LE_FMT[n], data, pos)
+      pos = pos + n
+    end
+    need(data, pos, len)
+    local v = data:sub(pos, pos + len - 1)
+    remember(refs, "string", v, v)
+    return v, pos + len
+  end
+
+  if tag >= 0x70 and tag <= 0x94 then
+    local len
+    if tag <= 0x90 then
+      len = tag - 0x70
+    else
+      local n = 1 << (tag - 0x91)
+      need(data, pos, n)
+      len = string.unpack(LE_FMT[n], data, pos)
+      pos = pos + n
+    end
+    need(data, pos, len)
+    local raw = data:sub(pos, pos + len - 1)
+    local v = M.bytes(raw)
+    remember(refs, "bytes", raw, v)
+    return v, pos + len
+  end
+
+  if tag >= 0xA0 and tag <= 0xC4 then
+    local index
+    if tag <= 0xC0 then
+      index = tag - 0xA0
+    else
+      local n = tag - 0xC0
+      need(data, pos, n)
+      index = string.unpack(LE_FMT[n], data, pos)
+      pos = pos + n
+    end
+    local v = refs[index + 1]
+    if v == nil then error("opack: reference to unknown index " .. index, 0) end
+    return v, pos
+  end
+
+  if tag >= 0xD0 and tag <= 0xDF then
+    local count = tag & 0x0F
+    local arr = M.array({})
+    if count == 0x0F then
+      while true do
+        need(data, pos, 1)
+        if data:byte(pos) == 0x03 then pos = pos + 1; break end
+        arr[#arr + 1], pos = decode_at(data, pos, refs)
+      end
+    else
+      for i = 1, count do arr[i], pos = decode_at(data, pos, refs) end
+    end
+    return arr, pos
+  end
+
+  if tag >= 0xE0 and tag <= 0xEF then
+    local count = tag & 0x0F
+    local d = M.dict()
+    local k, v
+    if count == 0x0F then
+      while true do
+        need(data, pos, 1)
+        if data:byte(pos) == 0x03 then pos = pos + 1; break end
+        k, pos = decode_at(data, pos, refs)
+        v, pos = decode_at(data, pos, refs)
+        d[k] = v
+      end
+    else
+      for _ = 1, count do
+        k, pos = decode_at(data, pos, refs)
+        v, pos = decode_at(data, pos, refs)
+        d[k] = v
+      end
+    end
+    return d, pos
+  end
+
+  error(string.format("opack: unknown tag 0x%02x", tag), 0)
+end
+
+-- Lua instructions to decode n bytes (measured on a 117-app list), for task
+-- cost accounting.
+function M.decode_cost(n) return 6 * n + 200 end
+
+function M.decode(data)
+  local ok, value, pos = pcall(decode_at, data, 1, { seen = {} })
+  if not ok then
+    if type(value) == "string" and value:sub(1, 6) == "opack:" then return nil, value end
+    return nil, "opack: " .. tostring(value)
+  end
+  return value, data:sub(pos)
+end
+
+return M
+
+end
+
+__modules["codec.frame"] = function(require) -- src/codec/frame.lua
+-- Companion protocol framing: 1-byte frame type, 3-byte big-endian payload
+-- length, then the payload. For encrypted frames the length includes the
+-- 16-byte Poly1305 tag, and the 4-byte header is the AEAD's associated data,
+-- which is why the reader hands the header back with each frame.
+--
+--   frame.T                     frame type numbers (pyatv FrameType)
+--   frame.header(type, length)  -> 4 bytes
+--   local r = frame.reader()
+--   r:push(bytes)               append data as it arrives from the socket
+--   r:next()                    -> type, header, payload; or nil if no
+--                                  complete frame is buffered yet
+--   r:buffered()                -> number of bytes waiting
+
+local M = {}
+
+M.T = {
+  noop = 1, ps_start = 3, ps_next = 4, pv_start = 5, pv_next = 6,
+  u_opack = 7, e_opack = 8, p_opack = 9,
+}
+
+local HEADER_LEN = 4
+
+function M.header(frame_type, length)
+  assert(frame_type >= 0 and frame_type <= 255, "frame: type must be 0..255")
+  if length < 0 or length > 0xFFFFFF then error("frame: length out of range") end
+  return string.char(frame_type) .. string.pack(">I3", length)
+end
+
+local Reader = {}
+Reader.__index = Reader
+
+function M.reader()
+  return setmetatable({ buf = "", pos = 1 }, Reader)
+end
+
+function Reader:push(data)
+  -- Drop consumed bytes once they make up most of the buffer.
+  if self.pos > 1 and self.pos > #self.buf // 2 then
+    self.buf = self.buf:sub(self.pos)
+    self.pos = 1
+  end
+  self.buf = self.buf .. data
+end
+
+function Reader:buffered()
+  return #self.buf - self.pos + 1
+end
+
+function Reader:next()
+  if self:buffered() < HEADER_LEN then return nil end
+  local header = self.buf:sub(self.pos, self.pos + HEADER_LEN - 1)
+  local length = string.unpack(">I3", header, 2)
+  if self:buffered() < HEADER_LEN + length then return nil end
+  local start = self.pos + HEADER_LEN
+  local payload = self.buf:sub(start, start + length - 1)
+  self.pos = start + length
+  return header:byte(1), header, payload
+end
+
+return M
+
+end
+
+__modules["net.mdns"] = function(require) -- src/net/mdns.lua
+-- Minimal DNS / mDNS for finding Apple TVs' Companion service.
+--
+-- Queries are "legacy unicast" mDNS (RFC 6762 section 6.7): sent from an
+-- ordinary UDP port to 224.0.0.251:5353 (or straight to a known Apple TV's
+-- IP on port 5353), so responders answer by unicast to that port and the
+-- Core's own mDNS responder on 5353 is not in the way.
+--
+--   mdns.SERVICE                    "_companion-link._tcp.local"
+--   mdns.T                          record type numbers (A, PTR, TXT, SRV)
+--   mdns.query(id, names, qtype) -> bytes
+--                                   one question per name (default PTR)
+--   mdns.parse(bytes) -> msg | nil, err
+--       msg.id; msg.records = { {name, type, ttl, data}, ... }
+--       data: PTR -> name string; SRV -> {priority, weight, port, target};
+--             A -> "a.b.c.d"; TXT -> {key = value}; others -> raw bytes
+--   mdns.services(msg) -> { {name, port, host, ip, txt}, ... }
+--       one entry per PTR answer for mdns.SERVICE; name is the instance
+--       name without the service suffix; fields missing from the message
+--       are nil
+
+local M = {}
+
+M.SERVICE = "_companion-link._tcp.local"
+M.T = { A = 1, PTR = 12, TXT = 16, SRV = 33 }
+
+local function encode_name(name)
+  local out = {}
+  for label in name:gmatch("[^.]+") do out[#out + 1] = string.char(#label) .. label end
+  out[#out + 1] = "\0"
+  return table.concat(out)
+end
+
+function M.query(id, names, qtype)
+  local out = { string.pack(">I2I2I2I2I2I2", id, 0, #names, 0, 0, 0) }
+  for _, name in ipairs(names) do
+    out[#out + 1] = encode_name(name) .. string.pack(">I2I2", qtype or M.T.PTR, 1)
+  end
+  return table.concat(out)
+end
+
+-- Read a possibly compressed name at pos; returns name, next_pos.
+local function read_name(data, pos)
+  local labels, jumps, next_pos = {}, 0, nil
+  while true do
+    local len = data:byte(pos)
+    if not len then error("dns: truncated name", 0) end
+    if len == 0 then
+      pos = pos + 1
+      break
+    elseif len & 0xC0 == 0xC0 then
+      local b2 = data:byte(pos + 1)
+      if not b2 then error("dns: truncated pointer", 0) end
+      local target = ((len & 0x3F) << 8 | b2) + 1
+      if target > #data then error("dns: pointer past the end", 0) end
+      jumps = jumps + 1
+      if jumps > 20 then error("dns: pointer loop", 0) end
+      next_pos = next_pos or pos + 2
+      pos = target
+    else
+      if pos + len > #data then error("dns: truncated label", 0) end
+      labels[#labels + 1] = data:sub(pos + 1, pos + len)
+      pos = pos + 1 + len
+    end
+  end
+  return table.concat(labels, "."), next_pos or pos
+end
+
+local function need(data, pos, n)
+  if pos + n - 1 > #data then error("dns: truncated message", 0) end
+end
+
+local function parse_txt(data, pos, len)
+  local txt, stop = {}, pos + len
+  while pos < stop do
+    local n = data:byte(pos)
+    local item = data:sub(pos + 1, pos + n)
+    local k, v = item:match("^([^=]*)=(.*)$")
+    if k then txt[k] = v elseif item ~= "" then txt[item] = true end
+    pos = pos + 1 + n
+  end
+  return txt
+end
+
+local function parse(data)
+  need(data, 1, 12)
+  local id, _, qd, an, ns, ar = string.unpack(">I2I2I2I2I2I2", data, 1)
+  local pos = 13
+  for _ = 1, qd do
+    local _, p = read_name(data, pos)
+    need(data, p, 4)
+    pos = p + 4
+  end
+  local records = {}
+  for _ = 1, an + ns + ar do
+    local name, p = read_name(data, pos)
+    need(data, p, 10)
+    local rtype, _, ttl, rdlen = string.unpack(">I2I2I4I2", data, p)
+    p = p + 10
+    need(data, p, rdlen)
+    local rdata
+    if rtype == M.T.PTR then
+      rdata = read_name(data, p)
+    elseif rtype == M.T.SRV then
+      local prio, weight, port = string.unpack(">I2I2I2", data, p)
+      rdata = { priority = prio, weight = weight, port = port, target = (read_name(data, p + 6)) }
+    elseif rtype == M.T.A and rdlen == 4 then
+      rdata = string.format("%d.%d.%d.%d", data:byte(p, p + 3))
+    elseif rtype == M.T.TXT then
+      rdata = parse_txt(data, p, rdlen)
+    else
+      rdata = data:sub(p, p + rdlen - 1)
+    end
+    records[#records + 1] = { name = name, type = rtype, ttl = ttl, data = rdata }
+    pos = p + rdlen
+  end
+  return { id = id, records = records }
+end
+
+function M.parse(data)
+  local ok, msg = pcall(parse, data)
+  if not ok then return nil, tostring(msg) end
+  return msg
+end
+
+local function lower(s) return s and s:lower() end
+
+function M.services(msg)
+  local srv, txt, a = {}, {}, {}
+  for _, r in ipairs(msg.records) do
+    if r.type == M.T.SRV then srv[lower(r.name)] = r.data
+    elseif r.type == M.T.TXT then txt[lower(r.name)] = r.data
+    elseif r.type == M.T.A then a[lower(r.name)] = r.data end
+  end
+  local out, suffix = {}, "." .. M.SERVICE
+  for _, r in ipairs(msg.records) do
+    if r.type == M.T.PTR and lower(r.name) == lower(M.SERVICE) then
+      local full = r.data
+      local s = srv[lower(full)]
+      local entry = {
+        name = full:sub(-#suffix):lower() == suffix:lower() and full:sub(1, -#suffix - 1) or full,
+        full_name = full,
+        txt = txt[lower(full)] or {},
+      }
+      if s then
+        entry.port = s.port
+        entry.host = s.target
+        entry.ip = a[lower(s.target)]
+      end
+      out[#out + 1] = entry
+    end
+  end
+  return out
+end
+
+return M
+
+end
+
+__modules["companion.credentials"] = function(require) -- src/companion/credentials.lua
+-- Pairing credentials in pyatv's string format, so a pyatv pairing can be
+-- pasted straight into the plugin:
+--   hex(ltpk):hex(ltsk):hex(atv_id):hex(client_id)
+-- ltpk      the Apple TV's long-term Ed25519 public key (32 bytes)
+-- ltsk      our long-term Ed25519 private seed (32 bytes)
+-- atv_id    the Apple TV's pairing identifier
+-- client_id our pairing identifier (a UUID string)
+--
+--   credentials.parse(s) -> {ltpk, ltsk, atv_id, client_id} | nil, err
+--   credentials.format(c) -> string
+
+local M = {}
+
+local function unhex(h)
+  if #h % 2 ~= 0 or h:find("[^%x]") then return nil end
+  return (h:gsub("..", function(b) return string.char(tonumber(b, 16)) end))
+end
+
+local function hex(s)
+  return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end))
+end
+
+function M.parse(s)
+  if type(s) ~= "string" then return nil, "credentials missing" end
+  s = s:match("^%s*(.-)%s*$")
+  local fields = {}
+  for f in (s .. ":"):gmatch("([^:]*):") do fields[#fields + 1] = f end
+  if #fields ~= 4 then return nil, "credentials need 4 fields separated by ':'" end
+  local bin = {}
+  for i, f in ipairs(fields) do
+    bin[i] = unhex(f)
+    if not bin[i] or #bin[i] == 0 then return nil, "credentials field " .. i .. " is not hex" end
+  end
+  if #bin[1] ~= 32 or #bin[2] ~= 32 then return nil, "credentials keys must be 32 bytes" end
+  return { ltpk = bin[1], ltsk = bin[2], atv_id = bin[3], client_id = bin[4] }
+end
+
+function M.format(c)
+  return table.concat({ hex(c.ltpk), hex(c.ltsk), hex(c.atv_id), hex(c.client_id) }, ":")
+end
+
+return M
+
+end
+
+__modules["companion.pairing"] = function(require) -- src/companion/pairing.lua
+-- Companion pair-setup (PIN, once per Apple TV) and pair-verify (every
+-- connect), following pyatv 0.18.0 (protocols/companion/auth.py,
+-- auth/hap_srp.py). Messages are built and checked here; sending and
+-- receiving is the caller's job. Heavy steps are tasks (see task.lua).
+--
+-- Pair-setup:
+--   local s = pairing.setup()
+--   s:m1()                -> frame bytes (PS_Start)
+--   s:on_m2(msg)          -> true | nil, err      (msg: decoded OPACK dict)
+--   s:m3_task(pin)        -> task: frame bytes, or false with s.err
+--   s:on_m4(msg)          -> true | nil, "Wrong PIN"
+--   s:m5_task()           -> task: frame bytes
+--   s:m6_task(msg)        -> task: credentials table, or false with s.err
+--
+-- Pair-verify:
+--   local v = pairing.verify(creds)   (see companion/credentials.lua)
+--   v:m1_task()           -> task: frame bytes (PV_Start)
+--   v:m2_task(msg)        -> task: frame bytes for M3, or false with v.err
+--   v:on_m4(msg)          -> true | nil, "Pair required"
+--   v:keys()              -> out_key, in_key   (for companion/session.lua)
+--
+-- Unlike pyatv, this checks the Apple TV's SRP proof (setup M4) and its
+-- signature in setup M6.
+
+local task = require("task")
+local srp = require("crypto.srp")
+local ed25519 = require("crypto.ed25519")
+local x25519 = require("crypto.x25519")
+local hkdf = require("crypto.hkdf")
+local aead = require("crypto.aead")
+local tlv8 = require("codec.tlv8")
+local opack = require("codec.opack")
+local frame = require("codec.frame")
+local random = require("runtime.random")
+
+local M = {}
+
+local T = tlv8.T
+
+-- Instruction costs of the small synchronous parts of a step: TLV/OPACK
+-- encoding and decoding, and ChaCha20-Poly1305 on under 300 bytes (measured:
+-- about 20,000 for a seal of 150 bytes). HKDF is costed with hkdf.key_cost,
+-- which is large on a PC (pure-Lua SHA-512) and tiny on the Core.
+local CODEC = 10000
+local AEAD = 25000
+local HKDF = hkdf.key_cost()
+
+-- Next transaction id: pyatv starts at a random 16-bit value.
+local next_x = (string.unpack("<I2", random.bytes(2)))
+local function xid()
+  next_x = next_x + 1
+  return next_x
+end
+
+-- Frame bytes for an auth message: OPACK dict {_pd = tlv, <extra>, _x}.
+local function auth_frame(frame_type, tlv_items, extra_key, extra_value)
+  local d = opack.dict()
+  d._pd = opack.bytes(tlv8.encode(tlv_items))
+  if extra_key then d[extra_key] = extra_value end
+  d._x = xid()
+  local payload = opack.encode(d)
+  return frame.header(frame_type, #payload) .. payload
+end
+
+-- The TLV8 pairing data of a received message, or nil, err.
+local function pairing_data(msg)
+  local pd = type(msg) == "table" and msg._pd
+  if opack.kind(pd) ~= "bytes" then return nil, "no pairing data in message" end
+  local items, err = tlv8.decode(pd.data)
+  if not items then return nil, err end
+  return items
+end
+
+local function error_code(items)
+  local e = items[T.error]
+  return e and e:byte(1) or nil
+end
+
+-- A UUID-format string from 16 random bytes (version 4 layout).
+local function uuid()
+  local b = { random.bytes(16):byte(1, 16) }
+  b[7] = (b[7] & 0x0F) | 0x40
+  b[9] = (b[9] & 0x3F) | 0x80
+  local h = {}
+  for i = 1, 16 do h[i] = string.format("%02x", b[i]) end
+  local s = table.concat(h)
+  return s:sub(1, 8) .. "-" .. s:sub(9, 12) .. "-" .. s:sub(13, 16) .. "-" .. s:sub(17, 20) .. "-" .. s:sub(21, 32)
+end
+
+---------------------------------------------------------------- pair-setup
+
+local Setup = {}
+Setup.__index = Setup
+
+function M.setup()
+  return setmetatable({}, Setup)
+end
+
+function Setup:m1()
+  return auth_frame(frame.T.ps_start, { { T.method, "\0" }, { T.state, "\1" } }, "_pwTy", 1)
+end
+
+function Setup:on_m2(msg)
+  local items, err = pairing_data(msg)
+  if not items then return nil, err end
+  local code = error_code(items)
+  if code then
+    return nil, code == 6 and "Apple TV is busy or pairing is not available"
+      or ("Apple TV refused pairing (error " .. code .. ")")
+  end
+  self.salt, self.B = items[T.salt], items[T.public_key]
+  if not self.salt or not self.B then return nil, "pairing M2 missing salt or key" end
+  return true
+end
+
+function Setup:m3_task(pin)
+  -- Like pyatv, the long-term Ed25519 seed doubles as the SRP secret a.
+  self.ltsk = random.bytes(32)
+  return task.seq({
+    function() return srp.client_task("Pair-Setup", tostring(pin), self.ltsk) end,
+    function(client)
+      self.client = client
+      return client:process_task(self.B, self.salt)
+    end,
+    { function(m1)
+        if not m1 then
+          self.err = self.client.err or "SRP failed"
+          return false
+        end
+        return auth_frame(frame.T.ps_next, {
+          { T.state, "\3" },
+          { T.public_key, self.client:public_key() },
+          { T.proof, m1 },
+        }, "_pwTy", 1)
+      end, CODEC },
+  })
+end
+
+function Setup:on_m4(msg)
+  local items, err = pairing_data(msg)
+  if not items then return nil, err end
+  if error_code(items) then return nil, "Wrong PIN" end
+  local proof = items[T.proof]
+  if not proof or not self.client:verify_server(proof) then return nil, "Wrong PIN" end
+  return true
+end
+
+function Setup:m5_task()
+  local K = self.client.K
+  local controller_x
+  self.pairing_id = uuid()
+  local public
+  return task.seq({
+    { function() self.session_key = hkdf.key("Pair-Setup-Encrypt-Salt", "Pair-Setup-Encrypt-Info", K) end, HKDF },
+    { function()
+        controller_x = hkdf.key("Pair-Setup-Controller-Sign-Salt", "Pair-Setup-Controller-Sign-Info", K)
+      end, HKDF },
+    function() return ed25519.public_key_task(self.ltsk) end,
+    function(pub)
+      public = pub
+      return ed25519.sign_task(self.ltsk, controller_x .. self.pairing_id .. public)
+    end,
+    { function(signature)
+        local inner = tlv8.encode({
+          { T.identifier, self.pairing_id },
+          { T.public_key, public },
+          { T.signature, signature },
+        })
+        local encrypted = aead.seal(self.session_key, aead.label_nonce("PS-Msg05"), inner)
+        return auth_frame(frame.T.ps_next, { { T.state, "\5" }, { T.encrypted_data, encrypted } }, "_pwTy", 1)
+      end, AEAD + CODEC },
+  })
+end
+
+function Setup:m6_task(msg)
+  local items, err = pairing_data(msg)
+  if not items then
+    self.err = err
+    return task.value(false)
+  end
+  if error_code(items) then
+    self.err = "Apple TV refused pairing (error " .. error_code(items) .. ")"
+    return task.value(false)
+  end
+  local atv_id, atv_ltpk, signature
+  return task.seq({
+    { function()
+        local inner = aead.open(self.session_key, aead.label_nonce("PS-Msg06"), items[T.encrypted_data] or "")
+        if not inner then self.err = "pairing M6 did not decrypt"; return end
+        local sub = tlv8.decode(inner)
+        atv_id, atv_ltpk, signature = sub and sub[T.identifier], sub and sub[T.public_key], sub and sub[T.signature]
+        if not atv_id or not atv_ltpk or #atv_ltpk ~= 32 or not signature then
+          self.err = "pairing M6 incomplete"
+        end
+      end, AEAD + CODEC },
+    { function()
+        if self.err then return end
+        local accessory_x = hkdf.key("Pair-Setup-Accessory-Sign-Salt", "Pair-Setup-Accessory-Sign-Info", self.client.K)
+        return ed25519.verify_task(atv_ltpk, accessory_x .. atv_id .. atv_ltpk, signature)
+      end, HKDF },
+    function(ok)
+      if self.err then return false end
+      if not ok then
+        self.err = "Apple TV signature invalid"
+        return false
+      end
+      return { ltpk = atv_ltpk, ltsk = self.ltsk, atv_id = atv_id, client_id = self.pairing_id }
+    end,
+  })
+end
+
+---------------------------------------------------------------- pair-verify
+
+local Verify = {}
+Verify.__index = Verify
+
+function M.verify(creds)
+  return setmetatable({ creds = creds }, Verify)
+end
+
+function Verify:m1_task()
+  self.secret = random.bytes(32)
+  return task.seq({
+    function() return x25519.public_key_task(self.secret) end,
+    { function(pub)
+        self.public = pub
+        return auth_frame(frame.T.pv_start, { { T.state, "\1" }, { T.public_key, pub } }, "_auTy", 4)
+      end, CODEC },
+  })
+end
+
+function Verify:m2_task(msg)
+  local items, err = pairing_data(msg)
+  if not items then
+    self.err = err
+    return task.value(false)
+  end
+  if error_code(items) then
+    self.err = "Pair required"
+    return task.value(false)
+  end
+  local atv_public, encrypted = items[T.public_key], items[T.encrypted_data]
+  if not atv_public or #atv_public ~= 32 or not encrypted then
+    self.err = "pair-verify M2 incomplete"
+    return task.value(false)
+  end
+  local creds = self.creds
+  local shared, key
+  return task.seq({
+    function() return x25519.shared_task(self.secret, atv_public) end,
+    { function(result)
+        shared = result
+        key = hkdf.key("Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info", shared)
+      end, HKDF },
+    { function()
+        local inner = aead.open(key, aead.label_nonce("PV-Msg02"), encrypted)
+        local sub = inner and tlv8.decode(inner)
+        if not sub or not sub[T.identifier] or not sub[T.signature] then
+          self.err = "Pair required"
+          return
+        end
+        if sub[T.identifier] ~= creds.atv_id then
+          self.err = "Pair required (different Apple TV)"
+          return
+        end
+        return ed25519.verify_task(creds.ltpk, atv_public .. sub[T.identifier] .. self.public, sub[T.signature])
+      end, AEAD + CODEC },
+    function(ok)
+      if self.err then return end
+      if not ok then
+        self.err = "Apple TV signature invalid"
+        return
+      end
+      return ed25519.sign_task(creds.ltsk, self.public .. creds.client_id .. atv_public)
+    end,
+    { function(signature)
+        if self.err then return false end
+        local inner = tlv8.encode({ { T.identifier, creds.client_id }, { T.signature, signature } })
+        self.m3_enc = aead.seal(key, aead.label_nonce("PV-Msg03"), inner)
+      end, AEAD + CODEC },
+    { function()
+        if self.err then return end
+        self.out_key = hkdf.key("", "ClientEncrypt-main", shared)
+      end, HKDF },
+    { function()
+        if self.err then return false end
+        self.in_key = hkdf.key("", "ServerEncrypt-main", shared)
+        return auth_frame(frame.T.pv_next, { { T.state, "\3" }, { T.encrypted_data, self.m3_enc } })
+      end, HKDF + CODEC },
+  })
+end
+
+function Verify:on_m4(msg)
+  local items, err = pairing_data(msg)
+  if not items then return nil, err end
+  if error_code(items) then return nil, "Pair required" end
+  return true
+end
+
+function Verify:keys()
+  return self.out_key, self.in_key
+end
+
+return M
+
+end
+
+__modules["companion.session"] = function(require) -- src/companion/session.lua
+-- The encrypted Companion session after pair-verify: E_OPACK frames sealed
+-- with ChaCha20-Poly1305, one nonce counter per direction (counter first,
+-- little-endian; the 4-byte frame header is the AAD), carrying OPACK
+-- messages {_i = name, _t = type, _c = content, _x = transaction id}.
+-- _t is 1 for an event, 2 for a request and 3 for a response.
+--
+--   local s = session.new(out_key, in_key, write)   write(bytes) -> socket
+--   s:request(name, content, on_reply)   on_reply(msg) or on_reply(nil, err)
+--                                        (err is the response's _em)
+--   s:event(name, content)
+--   s:hid(code, pressed)                 _hidC press (true) or release
+--   s:on_event(name, fn)                 fn(content, msg)
+--   s.on_message                         optional fn(msg) for every message
+--   s:receive_task(frame_type, header, payload) -> task: true, or false
+--                                        with s.err; incoming frames must
+--                                        be handled in arrival order
+--   s:pending() -> number of requests awaiting a reply
+--
+-- Outgoing messages are sealed at once (they are small); large incoming
+-- frames (an app list is about 3.5 KB) are decrypted as tasks.
+
+local task = require("task")
+local aead = require("crypto.aead")
+local opack = require("codec.opack")
+local frame = require("codec.frame")
+local random = require("runtime.random")
+
+local M = {}
+
+local Session = {}
+Session.__index = Session
+
+function M.new(out_key, in_key, write)
+  return setmetatable({
+    out_key = out_key, in_key = in_key, write = write,
+    out_n = 0, in_n = 0,
+    xid = (string.unpack("<I2", random.bytes(2))),
+    replies = {}, handlers = {}, waiting = 0,
+  }, Session)
+end
+
+-- Seal an OPACK payload into an E_OPACK frame and advance the counter.
+function Session:seal_frame(plain)
+  local header = frame.header(frame.T.e_opack, #plain + 16)
+  local sealed = aead.seal(self.out_key, aead.counter_nonce(self.out_n), plain, header)
+  self.out_n = self.out_n + 1
+  return header .. sealed
+end
+
+function Session:send(msg)
+  self.write(self:seal_frame(opack.encode(msg)))
+end
+
+local function message(name, msg_type, content, x)
+  local d = opack.dict()
+  d._i = name
+  d._t = msg_type
+  d._c = content or opack.dict()
+  d._x = x
+  return d
+end
+
+function Session:next_x()
+  self.xid = self.xid + 1
+  return self.xid
+end
+
+function Session:request(name, content, on_reply)
+  local x = self:next_x()
+  if on_reply then
+    self.replies[x] = on_reply
+    self.waiting = self.waiting + 1
+  end
+  self:send(message(name, 2, content, x))
+  return x
+end
+
+function Session:event(name, content)
+  self:send(message(name, 1, content, self:next_x()))
+end
+
+function Session:hid(code, pressed)
+  local c = opack.dict()
+  c._hBtS = pressed and 1 or 2
+  c._hidC = code
+  self:request("_hidC", c, nil)
+end
+
+function Session:on_event(name, fn)
+  self.handlers[name] = fn
+end
+
+function Session:pending()
+  return self.waiting
+end
+
+function Session:dispatch(msg)
+  if self.on_message then self.on_message(msg) end
+  if type(msg) ~= "table" then return end
+  if msg._t == 3 then
+    local cb = self.replies[msg._x]
+    if cb then
+      self.replies[msg._x] = nil
+      self.waiting = self.waiting - 1
+      if msg._em then cb(nil, tostring(msg._em)) else cb(msg) end
+    end
+  elseif msg._t == 1 then
+    local h = self.handlers[msg._i]
+    if h then h(msg._c, msg) end
+  end
+end
+
+function Session:receive_task(frame_type, header, payload)
+  if frame_type ~= frame.T.e_opack then
+    self.err = "unexpected frame type " .. tostring(frame_type)
+    return task.value(false)
+  end
+  -- Take this frame's counter now: frames are handed over in arrival order.
+  local n = self.in_n
+  self.in_n = n + 1
+  return task.seq({
+    function() return aead.open_task(self.in_key, aead.counter_nonce(n), payload, header) end,
+    { function(plain)
+        if not plain then
+          self.err = "frame failed authentication"
+          return false
+        end
+        local msg, err = opack.decode(plain)
+        if msg == nil then
+          self.err = err
+          return false
+        end
+        self:dispatch(msg)
+        return true
+      end, opack.decode_cost(#payload) + 2000 },
+  })
+end
+
+return M
+
+end
+
+__modules["plugin.controller"] = function(require) -- src/plugin/controller.lua
+-- Runtime controller for the Apple TV IP plugin: wires discovery, pairing,
+-- pair-verify and the encrypted session to Q-SYS sockets, timers and the
+-- plugin's controls.
+--
+--   controller.start(env)
+--
+-- env holds the Q-SYS globals (Controls, Properties, TcpSocket, UdpSocket,
+-- Timer, print, io, dir, os), so tests can pass fakes; env.mdns_port
+-- overrides the mDNS port (default 5353) for tests.
+--
+-- States: idle -> discovering -> connecting -> verifying -> starting -> ready.
+-- Pairing is a separate path (pair_*), started by the Pair button.
+-- All heavy work runs as tasks on one serial worker; event handlers only do
+-- small, bounded work (the Core stops a callback after ~200,000 instructions).
+
+local task = require("task")
+local worker_mod = require("runtime.worker")
+local random = require("runtime.random")
+local mdns = require("net.mdns")
+local frame = require("codec.frame")
+local opack = require("codec.opack")
+local pairing = require("companion.pairing")
+local session_mod = require("companion.session")
+local credentials = require("companion.credentials")
+local tlv8 = require("codec.tlv8")
+
+local M = {}
+
+M.STATUS = { OK = 0, COMPROMISED = 1, FAULT = 2, NOT_PRESENT = 3, MISSING = 4, INITIALIZING = 5 }
+
+M.HID = { Up = 1, Down = 2, Left = 3, Right = 4, Menu = 5, Select = 6, Home = 7, PlayPause = 14 }
+
+local BACKOFF = { 2, 4, 8, 30 }
+local DISCOVERY_TRIES = 4
+local DISCOVERY_INTERVAL = 1.5
+local NOT_FOUND_RETRY = 15
+local REQUEST_TIMEOUT = 10
+
+function M.start(env)
+  local C = env.Controls
+  local S = M.STATUS
+  local mdns_port = env.mdns_port or 5353
+
+  local self = {
+    state = "idle",
+    attempt = 0,
+    generation = 0, -- bumps on every (re)connect; stale callbacks check it
+  }
+
+  local function debug_on()
+    local p = env.Properties and env.Properties["Debug Output"]
+    return p and p.Value == "On"
+  end
+
+  local function log(msg)
+    if debug_on() then env.print("[AppleTV] " .. msg) end
+  end
+
+  local function status(value, text)
+    C.Status.Value = value
+    C.Status.String = text
+    if value ~= S.OK then C.Connected.Boolean = false; C.Connected.Value = 0 end
+    log("status: " .. text)
+  end
+
+  local worker = worker_mod.new(function(fn) env.Timer.CallAfter(fn, 0) end)
+
+  ------------------------------------------------------------ credentials
+
+  local function storage_key()
+    local k = C.DeviceName.String ~= "" and C.DeviceName.String or C.IPAddress.String
+    k = (k ~= "" and k or "default"):gsub("[^%w%-_]", "_")
+    return k
+  end
+
+  local function storage_path() return "media/AppleTV-IP/" .. storage_key() .. ".txt" end
+
+  local function load_file()
+    if not env.io then return nil end
+    local ok, result = pcall(function()
+      local f = env.io.open(storage_path(), "r")
+      if not f then return nil end
+      local s = f:read("a")
+      f:close()
+      return s
+    end)
+    if ok then return result end
+    log("credential file read failed: " .. tostring(result))
+  end
+
+  local function save(creds)
+    local s = creds and credentials.format(creds) or ""
+    C.Credentials.String = s
+    if not env.io then return end
+    local ok, err = pcall(function()
+      if env.dir and env.dir.create then pcall(env.dir.create, "media/AppleTV-IP") end
+      if s == "" then
+        if env.os and env.os.remove then pcall(env.os.remove, storage_path()) end
+        return
+      end
+      local f = assert(env.io.open(storage_path(), "w"))
+      f:write(s)
+      f:close()
+    end)
+    log(ok and ("credentials saved to " .. storage_path()) or ("credential file write failed: " .. tostring(err)))
+  end
+
+  -- The current credentials, from the control or else the file; or nil, reason.
+  local function current_credentials()
+    local s = C.Credentials.String
+    if s == "" then
+      s = load_file() or ""
+      if s ~= "" then C.Credentials.String = s end
+    end
+    if s == "" then return nil, "Not paired" end
+    local creds = credentials.parse(s)
+    if not creds then return nil, "Credentials invalid" end
+    return creds
+  end
+
+  ------------------------------------------------------------ connection
+
+  local sock, reader, udp
+  local session, setup, verify
+
+  local function after(delay, fn)
+    local g = self.generation
+    env.Timer.CallAfter(function()
+      if g == self.generation then fn() end
+    end, delay)
+  end
+
+  local function close_socket()
+    if sock then
+      sock.EventHandler = nil
+      pcall(function() sock:Disconnect() end)
+      sock = nil
+    end
+  end
+
+  local function reset()
+    self.generation = self.generation + 1
+    worker:clear()
+    close_socket()
+    session, setup, verify = nil, nil, nil
+  end
+
+  local function write(bytes)
+    if sock then
+      local ok, err = pcall(function() sock:Write(bytes) end)
+      if not ok then log("write failed: " .. tostring(err)) end
+    end
+  end
+
+  local schedule_retry -- forward
+
+  local function fail(reason, retry)
+    log("failure: " .. reason)
+    reset()
+    self.state = "idle"
+    if retry then
+      schedule_retry(reason)
+    end
+  end
+
+  ------------------------------------------------------------ discovery
+
+  local found -- {ip, port, name}
+
+  local function on_mdns(_, packet)
+    if self.state ~= "discovering" then return end
+    local msg = mdns.parse(packet.Data)
+    if not msg then return end
+    local want = C.DeviceName.String:lower()
+    for _, svc in ipairs(mdns.services(msg)) do
+      local ip = svc.ip or packet.Address
+      if (want == "" or svc.name:lower() == want) and svc.port then
+        log(string.format("found %s at %s:%d", svc.name, ip, svc.port))
+        found = { ip = ip, port = svc.port, name = svc.name }
+        self.discovered()
+        return
+      end
+      if (want == "" or svc.name:lower() == want) and not svc.port then
+        -- Ask for the SRV record of this instance.
+        udp:Send(C.IPAddress.String ~= "" and C.IPAddress.String or "224.0.0.251", mdns_port,
+          mdns.query(self.mdns_id, { svc.full_name }, mdns.T.SRV))
+      end
+    end
+  end
+
+  local function discover(next_step)
+    self.state = "discovering"
+    self.discovered = next_step
+    found = nil
+    status(S.INITIALIZING, "Discovering…")
+    if not udp then
+      udp = env.UdpSocket.New()
+      udp.Data = on_mdns
+      udp:Open()
+    end
+    self.mdns_id = (string.unpack("<I2", random.bytes(2)))
+    local target = C.IPAddress.String ~= "" and C.IPAddress.String or "224.0.0.251"
+    local tries = 0
+    local function ask()
+      if self.state ~= "discovering" then return end
+      tries = tries + 1
+      if tries > DISCOVERY_TRIES then
+        status(S.NOT_PRESENT, "Apple TV not found")
+        self.state = "idle"
+        after(NOT_FOUND_RETRY, function() discover(next_step) end)
+        return
+      end
+      log("mDNS query to " .. target)
+      udp:Send(target, mdns_port, mdns.query(self.mdns_id, { mdns.SERVICE }))
+      after(DISCOVERY_INTERVAL, ask)
+    end
+    ask()
+  end
+
+  ------------------------------------------------------------ frames
+
+  local handle_frame -- forward
+
+  local function on_socket(s, event, err)
+    if s ~= sock then return end
+    local E = env.TcpSocket.Events
+    if event == E.Connected then
+      log("TCP connected")
+      self.on_connected()
+    elseif event == E.Data then
+      reader:push(s:Read(s.BufferLength))
+      while sock == s do
+        local ty, header, payload = reader:next()
+        if not ty then break end
+        handle_frame(ty, header, payload)
+      end
+    elseif event == E.Closed or event == E.Error or event == E.Timeout then
+      log("TCP " .. tostring(event) .. (err and (": " .. tostring(err)) or ""))
+      if self.state == "pairing" then
+        fail("Pairing interrupted", false)
+        status(S.FAULT, "Pairing interrupted; press Pair to try again")
+      else
+        fail("Connection lost", true)
+      end
+    end
+  end
+
+  local function connect(on_connected)
+    close_socket()
+    reader = frame.reader()
+    self.on_connected = on_connected
+    sock = env.TcpSocket.New()
+    sock.ReconnectTimeout = 0 -- reconnecting needs a fresh pair-verify; we do it
+    sock.EventHandler = on_socket
+    log(string.format("connecting to %s:%d", found.ip, found.port))
+    sock:Connect(found.ip, found.port)
+  end
+
+  local function decode_auth(payload)
+    local msg = opack.decode(payload)
+    if type(msg) ~= "table" then return nil end
+    return msg
+  end
+
+  ------------------------------------------------------------ session
+
+  local function session_ready()
+    self.state = "ready"
+    self.attempt = 0
+    status(S.OK, "Connected")
+    C.Connected.Boolean = true
+    C.Connected.Value = 1
+  end
+
+  -- Run the startup requests one after another, as pyatv does.
+  local function start_session(creds)
+    self.state = "starting"
+    local out_key, in_key = verify:keys()
+    session = session_mod.new(out_key, in_key, write)
+    local g = self.generation
+
+    local function dict(t)
+      local d = opack.dict()
+      for _, kv in ipairs(t) do d[kv[1]] = kv[2] end
+      return d
+    end
+
+    local id_hex = (creds.client_id:gsub("[^%x]", "")):sub(1, 12):lower()
+    local steps = {
+      { "_systemInfo", dict({
+          { "_bf", 0 }, { "_cf", 512 }, { "_clFl", 128 },
+          { "_i", id_hex },
+          { "_idsID", opack.bytes(creds.client_id) },
+          { "_pubID", "02:51:53:59:53:00" },
+          { "_sf", 256 }, { "_sv", "170.18" },
+          { "model", "iPhone10,6" }, { "name", "Q-SYS" },
+        }) },
+      { "_touchStart", dict({ { "_height", 1000.0 }, { "_tFl", 0 }, { "_width", 1000.0 } }) },
+      { "_sessionStart", dict({
+          { "_srvT", "com.apple.tvremoteservices" },
+          { "_sid", (string.unpack("<I4", random.bytes(4))) },
+        }) },
+      { "TVRCSessionStart", dict({ { "ProtocolVersionKey", "1.2" } }), optional = true },
+      { "_tiStart", dict({}), optional = true },
+    }
+
+    local i = 0
+    local function next_request()
+      if g ~= self.generation then return end
+      i = i + 1
+      local step = steps[i]
+      if not step then
+        local interest = opack.dict()
+        interest._regEvents = opack.array({ "_iMC" })
+        session:event("_interest", interest)
+        return session_ready()
+      end
+      local answered = false
+      session:request(step[1], step[2], function(_, err)
+        answered = true
+        if g ~= self.generation then return end
+        if err and not step.optional then
+          return fail(step[1] .. " failed: " .. err, true)
+        end
+        if err then log(step[1] .. " not supported: " .. err) end
+        next_request()
+      end)
+      after(REQUEST_TIMEOUT, function()
+        if not answered then fail(step[1] .. " timed out", true) end
+      end)
+    end
+    next_request()
+  end
+
+  ------------------------------------------------------------ pair-verify
+
+  local function start_verify(creds)
+    self.state = "verifying"
+    status(S.INITIALIZING, "Connecting…")
+    verify = pairing.verify(creds)
+    worker:submit(verify:m1_task(), write, function(e) fail("pair-verify failed: " .. tostring(e), true) end)
+    self.creds = creds
+  end
+
+  local function verify_frame(ty, payload)
+    if ty ~= frame.T.pv_next then return log("ignoring frame type " .. ty .. " during verify") end
+    local msg = decode_auth(payload)
+    if not msg then return fail("bad pair-verify message", true) end
+    local items = msg._pd and tlv8.decode(msg._pd.data)
+    local state = items and items[6] and items[6]:byte(1)
+    if state == 2 then
+      worker:submit(verify:m2_task(msg), function(bytes)
+        if not bytes then
+          if verify.err and verify.err:find("^Pair required") then
+            fail(verify.err, false)
+            status(S.COMPROMISED, verify.err)
+          else
+            fail(verify.err or "pair-verify failed", true)
+          end
+          return
+        end
+        write(bytes)
+      end, function(e) fail("pair-verify failed: " .. tostring(e), true) end)
+    elseif state == 4 then
+      local ok, err = verify:on_m4(msg)
+      if not ok then
+        fail(err, false)
+        status(S.COMPROMISED, err)
+        return
+      end
+      log("pair-verify done")
+      start_session(self.creds)
+    else
+      fail("unexpected pair-verify state " .. tostring(state), true)
+    end
+  end
+
+  ------------------------------------------------------------ pair-setup
+
+  local function pair_fail(text)
+    fail("pairing: " .. text, false)
+    status(S.FAULT, text)
+    self.pairing = false
+  end
+
+  local function pair_frame(ty, payload)
+    if ty ~= frame.T.ps_next then return log("ignoring frame type " .. ty .. " during pairing") end
+    local msg = decode_auth(payload)
+    if not msg then return pair_fail("Pairing failed: bad message") end
+    local items = msg._pd and tlv8.decode(msg._pd.data)
+    local state = items and items[6] and items[6]:byte(1)
+    if state == 2 then
+      local ok, err = setup:on_m2(msg)
+      if not ok then return pair_fail(err) end
+      self.pair_step = "pin"
+      status(S.INITIALIZING, "Pairing… enter the PIN shown on the TV")
+      if C.PIN.String:match("^%d%d%d%d$") and self.pin_ready then self.submit_pin() end
+    elseif state == 4 then
+      local ok, err = setup:on_m4(msg)
+      if not ok then return pair_fail(err) end
+      worker:submit(setup:m5_task(), write, function(e) pair_fail("Pairing failed: " .. tostring(e)) end)
+    elseif state == 6 then
+      worker:submit(setup:m6_task(msg), function(creds)
+        if not creds then return pair_fail(setup.err or "Pairing failed") end
+        save(creds)
+        log("paired")
+        reset()
+        self.pairing = false
+        self.state = "idle"
+        self.connect_now()
+      end, function(e) pair_fail("Pairing failed: " .. tostring(e)) end)
+    else
+      pair_fail("Pairing failed: unexpected state " .. tostring(state))
+    end
+  end
+
+  handle_frame = function(ty, header, payload)
+    if self.state == "pairing" then
+      pair_frame(ty, payload)
+    elseif self.state == "verifying" then
+      verify_frame(ty, payload)
+    elseif session then
+      worker:submit(session:receive_task(ty, header, payload), function(ok)
+        if not ok then fail("session error: " .. tostring(session and session.err), true) end
+      end, function(e) fail("session error: " .. tostring(e), true) end)
+    end
+  end
+
+  function self.submit_pin()
+    if self.state ~= "pairing" or self.pair_step ~= "pin" then return end
+    local pin = C.PIN.String:match("^%s*(%d%d%d%d)%s*$")
+    if not pin then return end
+    self.pair_step = "working"
+    C.PIN.String = ""
+    status(S.INITIALIZING, "Pairing… working (about 15 s)")
+    worker:submit(setup:m3_task(pin), function(bytes)
+      if not bytes then return pair_fail(setup.err or "Pairing failed") end
+      write(bytes)
+    end, function(e) pair_fail("Pairing failed: " .. tostring(e)) end)
+  end
+
+  local function start_pairing()
+    reset()
+    self.pairing = true
+    self.pin_ready = false
+    C.PIN.String = ""
+    discover(function()
+      self.state = "pairing"
+      self.pair_step = "m1"
+      status(S.INITIALIZING, "Pairing… starting")
+      connect(function()
+        setup = pairing.setup()
+        write(setup:m1())
+      end)
+    end)
+  end
+
+  ------------------------------------------------------------ connect
+
+  function self.connect_now()
+    reset()
+    local creds, why = current_credentials()
+    if not creds then
+      self.state = "idle"
+      status(S.COMPROMISED, why)
+      return
+    end
+    discover(function()
+      self.state = "connecting"
+      status(S.INITIALIZING, "Connecting…")
+      connect(function() start_verify(creds) end)
+    end)
+  end
+
+  schedule_retry = function(reason)
+    self.attempt = self.attempt + 1
+    local delay = BACKOFF[math.min(self.attempt, #BACKOFF)]
+    status(S.FAULT, string.format("Connection lost, retrying in %ds", delay))
+    log(reason)
+    after(delay, function() self.connect_now() end)
+  end
+
+  ------------------------------------------------------------ controls
+
+  for name, code in pairs(M.HID) do
+    C[name].EventHandler = function(ctl)
+      if self.state ~= "ready" or not session then
+        return log(name .. " ignored: not connected")
+      end
+      session:hid(code, ctl.Boolean)
+    end
+  end
+
+  C.Pair.EventHandler = function() start_pairing() end
+  C.PIN.EventHandler = function()
+    self.pin_ready = true
+    self.submit_pin()
+  end
+  C.Unpair.EventHandler = function()
+    reset()
+    save(nil)
+    self.state = "idle"
+    status(S.COMPROMISED, "Not paired")
+  end
+  C.Credentials.EventHandler = function()
+    if C.Credentials.String == "" then return end
+    if not credentials.parse(C.Credentials.String) then
+      return status(S.COMPROMISED, "Credentials invalid")
+    end
+    save(credentials.parse(C.Credentials.String))
+    self.attempt = 0
+    self.connect_now()
+  end
+  local function settings_changed()
+    self.attempt = 0
+    self.connect_now()
+  end
+  C.DeviceName.EventHandler = settings_changed
+  C.IPAddress.EventHandler = settings_changed
+
+  -- Start a moment after load so the design is fully running.
+  status(S.INITIALIZING, "Starting…")
+  env.Timer.CallAfter(function() self.connect_now() end, 0.5)
+
+  M._state = self -- for tests
+  return self
+end
+
+return M
+
+end
+
+do local require = __require -- entry: src/plugin/main.lua
+-- Runtime entry point inside the built .qplug's `if Controls then` block.
+local controller = require("plugin.controller")
+controller.start({
+  Controls = Controls,
+  Properties = Properties,
+  TcpSocket = TcpSocket,
+  UdpSocket = UdpSocket,
+  Timer = Timer,
+  print = print,
+  io = io,
+  dir = dir,
+  os = os,
+})
+
+end
+end

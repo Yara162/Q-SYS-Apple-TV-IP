@@ -7,7 +7,8 @@
 --
 --   mdns.SERVICE                    "_companion-link._tcp.local"
 --   mdns.T                          record type numbers (A, PTR, TXT, SRV)
---   mdns.query(id, names) -> bytes  one PTR question per name
+--   mdns.query(id, names, qtype) -> bytes
+--                                   one question per name (default PTR)
 --   mdns.parse(bytes) -> msg | nil, err
 --       msg.id; msg.records = { {name, type, ttl, data}, ... }
 --       data: PTR -> name string; SRV -> {priority, weight, port, target};
@@ -29,10 +30,10 @@ local function encode_name(name)
   return table.concat(out)
 end
 
-function M.query(id, names)
+function M.query(id, names, qtype)
   local out = { string.pack(">I2I2I2I2I2I2", id, 0, #names, 0, 0, 0) }
   for _, name in ipairs(names) do
-    out[#out + 1] = encode_name(name) .. string.pack(">I2I2", M.T.PTR, 1)
+    out[#out + 1] = encode_name(name) .. string.pack(">I2I2", qtype or M.T.PTR, 1)
   end
   return table.concat(out)
 end

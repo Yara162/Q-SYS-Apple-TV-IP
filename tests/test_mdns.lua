@@ -51,3 +51,8 @@ for _, case in ipairs(bad) do
     t.eq(msg, nil); t.ok(type(err) == "string")
   end)
 end
+
+t.test("query can ask for other record types", function()
+  local q = mdns.query(1, { "Den._companion-link._tcp.local" }, mdns.T.SRV)
+  t.eq(q:sub(-4), "\0\33\0\1")
+end)

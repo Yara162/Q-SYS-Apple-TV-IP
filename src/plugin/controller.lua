@@ -1,0 +1,531 @@
+-- Runtime controller for the Apple TV IP plugin: wires discovery, pairing,
+-- pair-verify and the encrypted session to Q-SYS sockets, timers and the
+-- plugin's controls.
+--
+--   controller.start(env)
+--
+-- env holds the Q-SYS globals (Controls, Properties, TcpSocket, UdpSocket,
+-- Timer, print, io, dir, os), so tests can pass fakes; env.mdns_port
+-- overrides the mDNS port (default 5353) for tests.
+--
+-- States: idle -> discovering -> connecting -> verifying -> starting -> ready.
+-- Pairing is a separate path (pair_*), started by the Pair button.
+-- All heavy work runs as tasks on one serial worker; event handlers only do
+-- small, bounded work (the Core stops a callback after ~200,000 instructions).
+
+local task = require("task")
+local worker_mod = require("runtime.worker")
+local random = require("runtime.random")
+local mdns = require("net.mdns")
+local frame = require("codec.frame")
+local opack = require("codec.opack")
+local pairing = require("companion.pairing")
+local session_mod = require("companion.session")
+local credentials = require("companion.credentials")
+local tlv8 = require("codec.tlv8")
+
+local M = {}
+
+M.STATUS = { OK = 0, COMPROMISED = 1, FAULT = 2, NOT_PRESENT = 3, MISSING = 4, INITIALIZING = 5 }
+
+M.HID = { Up = 1, Down = 2, Left = 3, Right = 4, Menu = 5, Select = 6, Home = 7, PlayPause = 14 }
+
+local BACKOFF = { 2, 4, 8, 30 }
+local DISCOVERY_TRIES = 4
+local DISCOVERY_INTERVAL = 1.5
+local NOT_FOUND_RETRY = 15
+local REQUEST_TIMEOUT = 10
+
+function M.start(env)
+  local C = env.Controls
+  local S = M.STATUS
+  local mdns_port = env.mdns_port or 5353
+
+  local self = {
+    state = "idle",
+    attempt = 0,
+    generation = 0, -- bumps on every (re)connect; stale callbacks check it
+  }
+
+  local function debug_on()
+    local p = env.Properties and env.Properties["Debug Output"]
+    return p and p.Value == "On"
+  end
+
+  local function log(msg)
+    if debug_on() then env.print("[AppleTV] " .. msg) end
+  end
+
+  local function status(value, text)
+    C.Status.Value = value
+    C.Status.String = text
+    if value ~= S.OK then C.Connected.Boolean = false; C.Connected.Value = 0 end
+    log("status: " .. text)
+  end
+
+  local worker = worker_mod.new(function(fn) env.Timer.CallAfter(fn, 0) end)
+
+  ------------------------------------------------------------ credentials
+
+  local function storage_key()
+    local k = C.DeviceName.String ~= "" and C.DeviceName.String or C.IPAddress.String
+    k = (k ~= "" and k or "default"):gsub("[^%w%-_]", "_")
+    return k
+  end
+
+  local function storage_path() return "media/AppleTV-IP/" .. storage_key() .. ".txt" end
+
+  local function load_file()
+    if not env.io then return nil end
+    local ok, result = pcall(function()
+      local f = env.io.open(storage_path(), "r")
+      if not f then return nil end
+      local s = f:read("a")
+      f:close()
+      return s
+    end)
+    if ok then return result end
+    log("credential file read failed: " .. tostring(result))
+  end
+
+  local function save(creds)
+    local s = creds and credentials.format(creds) or ""
+    C.Credentials.String = s
+    if not env.io then return end
+    local ok, err = pcall(function()
+      if env.dir and env.dir.create then pcall(env.dir.create, "media/AppleTV-IP") end
+      if s == "" then
+        if env.os and env.os.remove then pcall(env.os.remove, storage_path()) end
+        return
+      end
+      local f = assert(env.io.open(storage_path(), "w"))
+      f:write(s)
+      f:close()
+    end)
+    log(ok and ("credentials saved to " .. storage_path()) or ("credential file write failed: " .. tostring(err)))
+  end
+
+  -- The current credentials, from the control or else the file; or nil, reason.
+  local function current_credentials()
+    local s = C.Credentials.String
+    if s == "" then
+      s = load_file() or ""
+      if s ~= "" then C.Credentials.String = s end
+    end
+    if s == "" then return nil, "Not paired" end
+    local creds = credentials.parse(s)
+    if not creds then return nil, "Credentials invalid" end
+    return creds
+  end
+
+  ------------------------------------------------------------ connection
+
+  local sock, reader, udp
+  local session, setup, verify
+
+  local function after(delay, fn)
+    local g = self.generation
+    env.Timer.CallAfter(function()
+      if g == self.generation then fn() end
+    end, delay)
+  end
+
+  local function close_socket()
+    if sock then
+      sock.EventHandler = nil
+      pcall(function() sock:Disconnect() end)
+      sock = nil
+    end
+  end
+
+  local function reset()
+    self.generation = self.generation + 1
+    worker:clear()
+    close_socket()
+    session, setup, verify = nil, nil, nil
+  end
+
+  local function write(bytes)
+    if sock then
+      local ok, err = pcall(function() sock:Write(bytes) end)
+      if not ok then log("write failed: " .. tostring(err)) end
+    end
+  end
+
+  local schedule_retry -- forward
+
+  local function fail(reason, retry)
+    log("failure: " .. reason)
+    reset()
+    self.state = "idle"
+    if retry then
+      schedule_retry(reason)
+    end
+  end
+
+  ------------------------------------------------------------ discovery
+
+  local found -- {ip, port, name}
+
+  local function on_mdns(_, packet)
+    if self.state ~= "discovering" then return end
+    local msg = mdns.parse(packet.Data)
+    if not msg then return end
+    local want = C.DeviceName.String:lower()
+    for _, svc in ipairs(mdns.services(msg)) do
+      local ip = svc.ip or packet.Address
+      if (want == "" or svc.name:lower() == want) and svc.port then
+        log(string.format("found %s at %s:%d", svc.name, ip, svc.port))
+        found = { ip = ip, port = svc.port, name = svc.name }
+        self.discovered()
+        return
+      end
+      if (want == "" or svc.name:lower() == want) and not svc.port then
+        -- Ask for the SRV record of this instance.
+        udp:Send(C.IPAddress.String ~= "" and C.IPAddress.String or "224.0.0.251", mdns_port,
+          mdns.query(self.mdns_id, { svc.full_name }, mdns.T.SRV))
+      end
+    end
+  end
+
+  local function discover(next_step)
+    self.state = "discovering"
+    self.discovered = next_step
+    found = nil
+    status(S.INITIALIZING, "Discovering…")
+    if not udp then
+      udp = env.UdpSocket.New()
+      udp.Data = on_mdns
+      udp:Open()
+    end
+    self.mdns_id = (string.unpack("<I2", random.bytes(2)))
+    local target = C.IPAddress.String ~= "" and C.IPAddress.String or "224.0.0.251"
+    local tries = 0
+    local function ask()
+      if self.state ~= "discovering" then return end
+      tries = tries + 1
+      if tries > DISCOVERY_TRIES then
+        status(S.NOT_PRESENT, "Apple TV not found")
+        self.state = "idle"
+        after(NOT_FOUND_RETRY, function() discover(next_step) end)
+        return
+      end
+      log("mDNS query to " .. target)
+      udp:Send(target, mdns_port, mdns.query(self.mdns_id, { mdns.SERVICE }))
+      after(DISCOVERY_INTERVAL, ask)
+    end
+    ask()
+  end
+
+  ------------------------------------------------------------ frames
+
+  local handle_frame -- forward
+
+  local function on_socket(s, event, err)
+    if s ~= sock then return end
+    local E = env.TcpSocket.Events
+    if event == E.Connected then
+      log("TCP connected")
+      self.on_connected()
+    elseif event == E.Data then
+      reader:push(s:Read(s.BufferLength))
+      while sock == s do
+        local ty, header, payload = reader:next()
+        if not ty then break end
+        handle_frame(ty, header, payload)
+      end
+    elseif event == E.Closed or event == E.Error or event == E.Timeout then
+      log("TCP " .. tostring(event) .. (err and (": " .. tostring(err)) or ""))
+      if self.state == "pairing" then
+        fail("Pairing interrupted", false)
+        status(S.FAULT, "Pairing interrupted; press Pair to try again")
+      else
+        fail("Connection lost", true)
+      end
+    end
+  end
+
+  local function connect(on_connected)
+    close_socket()
+    reader = frame.reader()
+    self.on_connected = on_connected
+    sock = env.TcpSocket.New()
+    sock.ReconnectTimeout = 0 -- reconnecting needs a fresh pair-verify; we do it
+    sock.EventHandler = on_socket
+    log(string.format("connecting to %s:%d", found.ip, found.port))
+    sock:Connect(found.ip, found.port)
+  end
+
+  local function decode_auth(payload)
+    local msg = opack.decode(payload)
+    if type(msg) ~= "table" then return nil end
+    return msg
+  end
+
+  ------------------------------------------------------------ session
+
+  local function session_ready()
+    self.state = "ready"
+    self.attempt = 0
+    status(S.OK, "Connected")
+    C.Connected.Boolean = true
+    C.Connected.Value = 1
+  end
+
+  -- Run the startup requests one after another, as pyatv does.
+  local function start_session(creds)
+    self.state = "starting"
+    local out_key, in_key = verify:keys()
+    session = session_mod.new(out_key, in_key, write)
+    local g = self.generation
+
+    local function dict(t)
+      local d = opack.dict()
+      for _, kv in ipairs(t) do d[kv[1]] = kv[2] end
+      return d
+    end
+
+    local id_hex = (creds.client_id:gsub("[^%x]", "")):sub(1, 12):lower()
+    local steps = {
+      { "_systemInfo", dict({
+          { "_bf", 0 }, { "_cf", 512 }, { "_clFl", 128 },
+          { "_i", id_hex },
+          { "_idsID", opack.bytes(creds.client_id) },
+          { "_pubID", "02:51:53:59:53:00" },
+          { "_sf", 256 }, { "_sv", "170.18" },
+          { "model", "iPhone10,6" }, { "name", "Q-SYS" },
+        }) },
+      { "_touchStart", dict({ { "_height", 1000.0 }, { "_tFl", 0 }, { "_width", 1000.0 } }) },
+      { "_sessionStart", dict({
+          { "_srvT", "com.apple.tvremoteservices" },
+          { "_sid", (string.unpack("<I4", random.bytes(4))) },
+        }) },
+      { "TVRCSessionStart", dict({ { "ProtocolVersionKey", "1.2" } }), optional = true },
+      { "_tiStart", dict({}), optional = true },
+    }
+
+    local i = 0
+    local function next_request()
+      if g ~= self.generation then return end
+      i = i + 1
+      local step = steps[i]
+      if not step then
+        local interest = opack.dict()
+        interest._regEvents = opack.array({ "_iMC" })
+        session:event("_interest", interest)
+        return session_ready()
+      end
+      local answered = false
+      session:request(step[1], step[2], function(_, err)
+        answered = true
+        if g ~= self.generation then return end
+        if err and not step.optional then
+          return fail(step[1] .. " failed: " .. err, true)
+        end
+        if err then log(step[1] .. " not supported: " .. err) end
+        next_request()
+      end)
+      after(REQUEST_TIMEOUT, function()
+        if not answered then fail(step[1] .. " timed out", true) end
+      end)
+    end
+    next_request()
+  end
+
+  ------------------------------------------------------------ pair-verify
+
+  local function start_verify(creds)
+    self.state = "verifying"
+    status(S.INITIALIZING, "Connecting…")
+    verify = pairing.verify(creds)
+    worker:submit(verify:m1_task(), write, function(e) fail("pair-verify failed: " .. tostring(e), true) end)
+    self.creds = creds
+  end
+
+  local function verify_frame(ty, payload)
+    if ty ~= frame.T.pv_next then return log("ignoring frame type " .. ty .. " during verify") end
+    local msg = decode_auth(payload)
+    if not msg then return fail("bad pair-verify message", true) end
+    local items = msg._pd and tlv8.decode(msg._pd.data)
+    local state = items and items[6] and items[6]:byte(1)
+    if state == 2 then
+      worker:submit(verify:m2_task(msg), function(bytes)
+        if not bytes then
+          local err = verify.err or ""
+          if err:find("^Pair required") or err == "Apple TV signature invalid" then
+            -- These credentials do not match this Apple TV: retrying cannot help.
+            fail(err, false)
+            status(S.COMPROMISED, "Pair required")
+          else
+            fail(verify.err or "pair-verify failed", true)
+          end
+          return
+        end
+        write(bytes)
+      end, function(e) fail("pair-verify failed: " .. tostring(e), true) end)
+    elseif state == 4 then
+      local ok, err = verify:on_m4(msg)
+      if not ok then
+        fail(err, false)
+        status(S.COMPROMISED, err)
+        return
+      end
+      log("pair-verify done")
+      start_session(self.creds)
+    else
+      fail("unexpected pair-verify state " .. tostring(state), true)
+    end
+  end
+
+  ------------------------------------------------------------ pair-setup
+
+  local function pair_fail(text)
+    fail("pairing: " .. text, false)
+    status(S.FAULT, text)
+    self.pairing = false
+  end
+
+  local function pair_frame(ty, payload)
+    if ty ~= frame.T.ps_next then return log("ignoring frame type " .. ty .. " during pairing") end
+    local msg = decode_auth(payload)
+    if not msg then return pair_fail("Pairing failed: bad message") end
+    local items = msg._pd and tlv8.decode(msg._pd.data)
+    local state = items and items[6] and items[6]:byte(1)
+    if state == 2 then
+      local ok, err = setup:on_m2(msg)
+      if not ok then return pair_fail(err) end
+      self.pair_step = "pin"
+      status(S.INITIALIZING, "Pairing… enter the PIN shown on the TV")
+      if C.PIN.String:match("^%d%d%d%d$") and self.pin_ready then self.submit_pin() end
+    elseif state == 4 then
+      local ok, err = setup:on_m4(msg)
+      if not ok then return pair_fail(err) end
+      worker:submit(setup:m5_task(), write, function(e) pair_fail("Pairing failed: " .. tostring(e)) end)
+    elseif state == 6 then
+      worker:submit(setup:m6_task(msg), function(creds)
+        if not creds then return pair_fail(setup.err or "Pairing failed") end
+        save(creds)
+        log("paired")
+        reset()
+        self.pairing = false
+        self.state = "idle"
+        self.connect_now()
+      end, function(e) pair_fail("Pairing failed: " .. tostring(e)) end)
+    else
+      pair_fail("Pairing failed: unexpected state " .. tostring(state))
+    end
+  end
+
+  handle_frame = function(ty, header, payload)
+    if self.state == "pairing" then
+      pair_frame(ty, payload)
+    elseif self.state == "verifying" then
+      verify_frame(ty, payload)
+    elseif session then
+      worker:submit(session:receive_task(ty, header, payload), function(ok)
+        if not ok then fail("session error: " .. tostring(session and session.err), true) end
+      end, function(e) fail("session error: " .. tostring(e), true) end)
+    end
+  end
+
+  function self.submit_pin()
+    if self.state ~= "pairing" or self.pair_step ~= "pin" then return end
+    local pin = C.PIN.String:match("^%s*(%d%d%d%d)%s*$")
+    if not pin then return end
+    self.pair_step = "working"
+    C.PIN.String = ""
+    status(S.INITIALIZING, "Pairing… working (about 15 s)")
+    worker:submit(setup:m3_task(pin), function(bytes)
+      if not bytes then return pair_fail(setup.err or "Pairing failed") end
+      write(bytes)
+    end, function(e) pair_fail("Pairing failed: " .. tostring(e)) end)
+  end
+
+  local function start_pairing()
+    reset()
+    self.pairing = true
+    self.pin_ready = false
+    C.PIN.String = ""
+    discover(function()
+      self.state = "pairing"
+      self.pair_step = "m1"
+      status(S.INITIALIZING, "Pairing… starting")
+      connect(function()
+        setup = pairing.setup()
+        write(setup:m1())
+      end)
+    end)
+  end
+
+  ------------------------------------------------------------ connect
+
+  function self.connect_now()
+    reset()
+    local creds, why = current_credentials()
+    if not creds then
+      self.state = "idle"
+      status(S.COMPROMISED, why)
+      return
+    end
+    discover(function()
+      self.state = "connecting"
+      status(S.INITIALIZING, "Connecting…")
+      connect(function() start_verify(creds) end)
+    end)
+  end
+
+  schedule_retry = function(reason)
+    self.attempt = self.attempt + 1
+    local delay = BACKOFF[math.min(self.attempt, #BACKOFF)]
+    status(S.FAULT, string.format("Connection lost, retrying in %ds", delay))
+    log(reason)
+    after(delay, function() self.connect_now() end)
+  end
+
+  ------------------------------------------------------------ controls
+
+  for name, code in pairs(M.HID) do
+    C[name].EventHandler = function(ctl)
+      if self.state ~= "ready" or not session then
+        return log(name .. " ignored: not connected")
+      end
+      session:hid(code, ctl.Boolean)
+    end
+  end
+
+  C.Pair.EventHandler = function() start_pairing() end
+  C.PIN.EventHandler = function()
+    self.pin_ready = true
+    self.submit_pin()
+  end
+  C.Unpair.EventHandler = function()
+    reset()
+    save(nil)
+    self.state = "idle"
+    status(S.COMPROMISED, "Not paired")
+  end
+  C.Credentials.EventHandler = function()
+    if C.Credentials.String == "" then return end
+    if not credentials.parse(C.Credentials.String) then
+      return status(S.COMPROMISED, "Credentials invalid")
+    end
+    save(credentials.parse(C.Credentials.String))
+    self.attempt = 0
+    self.connect_now()
+  end
+  local function settings_changed()
+    self.attempt = 0
+    self.connect_now()
+  end
+  C.DeviceName.EventHandler = settings_changed
+  C.IPAddress.EventHandler = settings_changed
+
+  -- Start a moment after load so the design is fully running.
+  status(S.INITIALIZING, "Starting…")
+  env.Timer.CallAfter(function() self.connect_now() end, 0.5)
+
+  M._state = self -- for tests
+  return self
+end
+
+return M
