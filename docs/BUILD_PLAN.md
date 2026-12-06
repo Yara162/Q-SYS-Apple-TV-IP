@@ -12,7 +12,7 @@ v1 is a free, open-source plugin that pairs with an Apple TV by PIN and sends ev
 
 - PIN pairing started from the plugin itself, with no PC tool
 - Every remote key, with press, release and hold
-- Wake, sleep, play/pause, next, previous, volume up/down (volume passes to the TV over CEC)
+- Wake, play/pause, next, previous, volume up/down (volume passes to the TV over CEC). There is deliberately no Sleep button: commissioning keeps every Apple TV awake (`docs/SETUP.md`), and waking one over IP is unreliable.
 - App list and launch by bundle ID
 - Auto-discovery of the Apple TV, plus a manual IP fallback
 - A connection Status control that Reflect can monitor
@@ -200,7 +200,7 @@ Once pair-verify succeeds, every frame is an encrypted OPACK message, and remote
 
 **Apps.** `FetchLaunchableApplicationsEvent` returns bundle IDs and names, which fill a combo box. `_launchApp` with `_bundleID` opens one.
 
-**Power.** Wake (13) and Sleep (12) are HID keys. How to read power state back is an open question for phase 0. The fallback is to treat "connected and responding" as on.
+**Power.** Wake (13) is a HID key. Sleep (12) is not exposed in the plugin, because Apple TVs are commissioned to never sleep. How to read power state back is an open question for phase 0. The fallback is to treat "connected and responding" as on.
 
 ## Phase 1–2 results
 
@@ -254,15 +254,15 @@ Write the plugin as separate Lua modules and compile them into one `.qplug`. Kee
 - Properties: Discovery (Auto or Manual), Device name, IP address, Debug output
 - Status: a Status control with OK, Initializing, Missing or Fault, so Reflect and Core Manager can see it
 - Pairing: Pair button, PIN entry field, Unpair button, pairing progress text
-- Remote: d-pad, Select, Menu, Home, Play/Pause, Volume up/down, Wake, Sleep, Guide, page and channel keys
+- Remote: d-pad, Select, Menu, Home, Play/Pause, Volume up/down, Wake, Guide, page and channel keys (no Sleep)
 - Apps: app list combo box, Launch button, Refresh button
 
 ## Build phases
 
 Build from the bottom up and pass a test at every gate. Phase 0 answers the one question that decides whether the plugin works at all: does Companion still pair and take commands on current tvOS (27.2.1 on the test unit)? Waking from sleep matters less, because commissioning sets every Apple TV to never sleep (see `docs/SETUP.md`).
 
-1. **Capture and spike (laptop, no Q-SYS).** Install pyatv, pair the Companion protocol with `atvremote`, and log every frame through `atvproxy`. Also put the Apple TV to sleep with the Sleep command and try waking it over IP, to learn what the plugin's Wake button can do after someone sleeps it on purpose.
-    - Done when: you have saved transcripts of pair-setup, pair-verify, startup and key presses, a yes or no on Companion working on tvOS 27, and a yes or no on waking from sleep.
+1. **Capture and spike (laptop, no Q-SYS).** Install pyatv, pair the Companion protocol with `atvremote`, and log every frame through `atvproxy`. Optionally, put the Apple TV to sleep and try waking it over IP, to learn whether the plugin's Wake button helps after someone sleeps it with the Apple TV remote.
+    - Done when: you have saved transcripts of pair-setup, pair-verify, startup and key presses, and a yes or no on Companion working on tvOS 27.
 2. **Crypto library in emulation.** Port or write each primitive and run the RFC and Python vectors in Designer emulation. Then time each one on a real Core.
     - Done when: every vector passes and the timing table in the crypto section is filled in.
 3. **Codecs.** TLV8 with long-value splitting, OPACK encode and decode, frame buffering.
@@ -271,7 +271,7 @@ Build from the bottom up and pass a test at every gate. Phase 0 answers the one 
     - Done when: pairing works three times in a row, and a wrong PIN shows a clear error.
 5. **Pair-verify and session.** Connect, verify, decrypt the first frame, run the startup sequence.
     - Done when: the session stays up for 10 minutes and the first `_systemInfo` reply decodes.
-6. **Commands.** All HID keys with hold, media control, app list and launch, wake and sleep.
+6. **Commands.** All HID keys with hold (except Sleep), media control, app list and launch, wake.
     - Done when: every remote button works from a TSC panel and from the UCI Viewer.
 7. **Robustness.** Discovery, Apple TV reboot, Core reboot, DHCP address change, redeploying the design, two or more Apple TVs, a 24-hour soak test.
     - Done when: the plugin recovers from every one of these without touching it.
@@ -284,7 +284,7 @@ Waking from deep sleep is unreliable over IP. An existing [RTI Apple TV driver](
 
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
-| No reliable wake over IP | Apple TV unreachable after someone puts it to sleep | Commissioning sets Sleep After to Never (`docs/SETUP.md`). Test IP wake in phase 0 to decide what the Sleep and Wake buttons do. |
+| No reliable wake over IP | Apple TV unreachable after someone puts it to sleep with its own remote | Commissioning sets Sleep After to Never (`docs/SETUP.md`); the plugin has no Sleep button. Wake stays in as a best effort. |
 | Apple changes Companion in a tvOS update | Plugin breaks until fixed | It's an undocumented protocol. An older [Homebridge Apple TV plugin](https://github.com/lukasroegner/homebridge-apple-tv-remote) stopped working at tvOS 15. Watch pyatv's issue tracker after each tvOS release. |
 | Pure-Lua SRP too slow on the Core | Pairing feels stuck | Short secret exponent, Montgomery multiplication, coroutine slices, progress text |
 | Port 5353 conflict with the Core's mDNS responder | No auto-discovery | QU-bit queries from an ephemeral port; manual IP mode |

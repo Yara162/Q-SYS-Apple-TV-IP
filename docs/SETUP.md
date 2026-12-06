@@ -8,7 +8,7 @@ Commissioning steps for each Apple TV the plugin controls. Do these before pairi
 | --- | --- | --- |
 | Settings > General > Sleep After | **Never** | The plugin controls the Apple TV over the network. Waking an Apple TV from deep sleep over IP is unreliable, so keeping it awake means the plugin never has to. |
 
-If someone still puts the Apple TV to sleep (with its own remote or the plugin's Sleep button), the plugin may not be able to wake it. In that case, wake it with the Apple TV remote.
+The plugin has no Sleep button for this reason. If someone puts the Apple TV to sleep with its own remote, the plugin's Wake button may not be able to wake it. In that case, wake it with the Apple TV remote.
 
 ## Network
 
