@@ -77,3 +77,20 @@ t.test("the About page is last and shows the version", function()
   end
   t.ok(found, "version line")
 end)
+
+t.test("App Buttons goes up to 50, and 50 rows each have one place", function()
+  load_definition()
+  local max
+  for _, p in ipairs(GetProperties()) do if p.Name == "App Buttons" then max = p.Max end end
+  t.eq(max, 50)
+  local placed, count = {}, 0
+  for i in ipairs(GetPages(props(50))) do
+    local layout = GetControlLayout(props(50, i))
+    for name in pairs(layout) do t.ok(not placed[name], name); placed[name] = true end
+  end
+  for _, c in ipairs(GetControls(props(50))) do
+    t.ok(placed[c.Name], "no place for " .. c.Name)
+    count = count + 1
+  end
+  t.ok(placed["App50Launch"], "App50Launch")
+end)

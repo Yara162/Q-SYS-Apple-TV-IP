@@ -40,7 +40,7 @@ The credentials are saved in the plugin and in `media/AppleTV-IP/` on the Core. 
 
 - **Setup:** Status, Device name, IP address, Pair, PIN, Unpair, Credentials.
 - **Remote:** d-pad and OK, Menu, Home, Play/Pause, Previous, Next, Volume + and −. Holding a key works like the Apple TV remote. Volume works only when the Apple TV controls the TV's or receiver's volume (Settings > Remotes and Devices > Volume Control, over HDMI-CEC or IR).
-- **Apps:** one row per app button. The **App Buttons** property (0–10, default 8) sets how many; 0 removes the page.
+- **Apps:** one row per app button. The **App Buttons** property (0–50, default 8) sets how many; 0 removes the page.
 - **About:** version, licence and credits.
 
 ## App buttons

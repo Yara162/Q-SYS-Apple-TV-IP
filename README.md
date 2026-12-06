@@ -9,7 +9,7 @@ Copy `dist/AppleTV-IP.qplug` to `Documents\QSC\Q-Sys Designer\Plugins` (or doubl
 
 ## Status
 
-Version 1.1.0: `dist/AppleTV-IP.qplug`. It finds an Apple TV on the network, pairs with the PIN shown on the TV, connects, and shows status (Setup page); sends the d-pad, OK, Menu, Home, Play/Pause, Previous, Next and volume (Remote page); and opens apps from up to 10 buttons pre-filled from the apps installed on the Apple TV (Apps page). Setup and pairing steps are in [docs/SETUP.md](docs/SETUP.md).
+Version 1.1.1: `dist/AppleTV-IP.qplug`. It finds an Apple TV on the network, pairs with the PIN shown on the TV, connects, and shows status (Setup page); sends the d-pad, OK, Menu, Home, Play/Pause, Previous, Next and volume (Remote page); and opens apps from up to 50 buttons pre-filled from the apps installed on the Apple TV (Apps page). Setup and pairing steps are in [docs/SETUP.md](docs/SETUP.md).
 
 Version 1.0 was tested on a Core Nano with an Apple TV 4K (A2737) on tvOS 27.2.1: discovery, PIN pairing (about 12 s), reconnecting after a redeploy (about 0.5 s), every remote key, Pair and Unpair. The 1.1 pages, track and volume keys and app buttons are tested against the fake Apple TV so far. Also covered by unit tests, an end-to-end test against a fake Apple TV built on pyatv's server-side code, and session tests against frames captured from that Apple TV.
 

@@ -28,7 +28,7 @@ end
 
 -- Load the built plugin into a fresh fake environment.
 local function load_plugin(controls)
-  local env = fake.env({ net = "real", properties = { ["Debug Output"] = "On", ["App Buttons"] = 3 },
+  local env = fake.env({ net = "real", properties = { ["Debug Output"] = "On", ["App Buttons"] = 50 },
     echo = os.getenv("E2E_VERBOSE") == "1" })
   env.Controls.DeviceName.String = "Fake ATV"
   env.Controls.IPAddress.String = "127.0.0.1"

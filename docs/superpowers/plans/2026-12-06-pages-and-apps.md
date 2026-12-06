@@ -14,7 +14,7 @@
 
 - Existing control names stay unchanged (Status, Connected, DeviceName, IPAddress, Pair, PIN, Unpair, Credentials, Up, Down, Left, Right, Select, Menu, Home, PlayPause), so v1.0 designs keep their pins.
 - Slot controls follow the Hue plugin's naming: two-digit slot numbers, `App01Select` (Text, ComboBox style), `App01Launch` (Trigger button; Legend = app name), `App01Name` (Text output).
-- Property `App Buttons`: integer, Min 0, Max 10, Value 8. With 0 there is no Apps page.
+- Property `App Buttons`: integer, Min 0, Max 10, Value 8 (raised to 50 in 1.1.1). With 0 there is no Apps page.
 - The dropdown's choices are `-` followed by the installed apps' names in alphabetical order. `-` keeps a slot blank, as in the Hue plugin.
 - Pre-fill: a slot nobody has chosen for gets the next installed app from this priority list, then the rest in the Apple TV's order, skipping apps already in a slot: TV `com.apple.TVWatchList`, YouTube `com.google.ios.youtube`, Netflix `com.netflix.Netflix`, Plex `com.plexapp.plex`, Disney+ `com.disney.disneyplus`, Prime Video `com.amazon.aiv.AIVApp`, HBO Max `com.wbd.stream`, Hulu `com.hulu.plus`, Paramount+ `com.cbsvideo.app`, Peacock `com.peacocktv.peacock`, Music `com.apple.TVMusic`, Spotify `com.spotify.client`.
 - Assignments are saved by bundle ID (so a renamed app keeps its slot) in `media/AppleTV-IP/<key>-apps.txt` as lines `01=<bundle id or ->`, and in the slot controls. File access failures only log.

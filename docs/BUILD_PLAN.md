@@ -266,7 +266,9 @@ The raw log contains the user's Apple ID and account identifiers and is not stor
 - Phases 1–2: done, and running on a Core Nano within the execution cap.
 - Phases 3–6, first slice: `dist/AppleTV-IP.qplug` discovers, pairs, connects and sends the d-pad, Select, Menu, Home and Play/Pause. It passes an end-to-end test against a fake Apple TV (`tools/e2e.sh`).
 - First hardware test (v0.1.0, Core Nano + Apple TV 4K on tvOS 27.2.1, Dec 6, 2026): discovery by IP, PIN pairing (about 12 s), the credential file in `media/AppleTV-IP/`, reconnect after redeploy (about 0.5 s) and the remote keys all worked. This also settles that `TcpSocket` passes binary data with zero bytes, `Crypto.GetRandomBytes` works for the plugin, and Lua can write files under `media/`. One bug: assigning nil to `TcpSocket.EventHandler` raises "bad argument for callback (function expected)" on the Core, which stopped the plugin moving from pairing to the normal connection. Fixed in v0.1.1; the fake Q-SYS environment now rejects nil callbacks the same way. The Core reports a closed connection with the event name "EOF".
-- Next: confirm v0.1.1 on hardware, then volume, the app list, hold-to-repeat and phase 7 robustness. Plan: `docs/superpowers/plans/2026-12-06-first-qplug.md`.
+- 1.0.0 (Dec 6, 2026): About page, MIT licence, SmartSpaces conventions; confirmed on hardware, including Pair and Unpair. 1.0.1: the Apple TV lists the plugin as "The Q-SYS IP Plugin" (pair-setup M5 name TLV).
+- 1.1.0 / 1.1.1 (Dec 6, 2026): Setup, Remote, Apps and About pages; Volume +/-, Previous/Next; 0–50 app buttons pre-filled from the installed apps. Confirmed on hardware (1.1.0).
+- Next: phase 7 robustness (Apple TV and Core reboots, DHCP changes, multiple Apple TVs, 24-hour soak). Plan: `docs/superpowers/plans/2026-12-06-first-qplug.md`.
 
 ## Phase 1–2 results
 

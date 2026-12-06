@@ -143,3 +143,24 @@ t.test("app buttons, track and volume keys are ignored while not connected", fun
   t.ok(logged(env, "VolumeUp ignored: not connected"))
   t.eq(env.Controls.App01Select.Choices[1], "-")
 end)
+
+t.test("50 app rows and a 117-app list stay well inside the Core's cap", function()
+  local env = fake.env({ net = "manual", properties = { ["Debug Output"] = "On", ["App Buttons"] = 50 } })
+  env.io = nil
+  env.Controls.DeviceName.String = "Living Room"
+  controller.start(env)
+  env.run(nil, 5)
+  -- Feed the app list through the same path the session reply takes.
+  local apps = require("plugin.apps")
+  local a = apps.new(50)
+  local list = {}
+  for i = 1, 117 do list[i] = { "com.example.app" .. i, "App " .. i } end
+  local count = 0
+  debug.sethook(function() count = count + 1000 end, "", 1000)
+  a:set_list(list); a:prefill(); local choices = a:choices()
+  for i = 1, 50 do local s = a:slot(i); env.Controls[string.format("App%02dSelect", i)].Choices = choices end
+  debug.sethook()
+  t.ok(count < 50000, "app list handling took " .. count .. " instructions")
+  t.eq(a:slot(50).name, "App 50")
+  t.ok(env.max_callback < 150000, "largest callback " .. env.max_callback)
+end)

@@ -19,8 +19,8 @@
 
 PluginInfo = {
   Name = "Smart Spaces WI~Apple TV IP",
-  Version = "1.1.0",
-  BuildVersion = "1.1.0.0",
+  Version = "1.1.1",
+  BuildVersion = "1.1.1.0",
   -- No version in the Id: Designer matches placed instances to the installed plugin by Id, so a
   -- stable Id lets a new version update a design in place instead of needing a re-drag.
   Id = "smartspaces.appletv-ip",
@@ -41,7 +41,7 @@ local UI = {
   Text    = { 235, 235, 235 },
 }
 
-local MAX_APPS = 10
+local MAX_APPS = 50
 
 -- A property's value from Designer's props table, or a default.
 local function prop(props, name, default)
