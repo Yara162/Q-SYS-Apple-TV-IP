@@ -41,7 +41,7 @@ def det_bytes(label: str, n: int) -> bytes:
 
 
 def lua_str(value) -> str:
-    if isinstance(value, bytes):
+    if isinstance(value, (bytes, bytearray)):
         return '"' + value.hex() + '"'
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -332,6 +332,46 @@ def gen_opack():
           "packed_norefs is the same with back-references disabled")
 
 
+# ---------------------------------------------------------------- mDNS
+
+
+def gen_mdns():
+    import dnslib
+    from dnslib import A, DNSHeader, DNSQuestion, DNSRecord, PTR, QTYPE, RR, SRV, TXT
+
+    service = "_companion-link._tcp.local"
+    cases = []
+
+    query = DNSRecord(DNSHeader(id=0x1234, qr=0, rd=0), q=DNSQuestion(service, QTYPE.PTR))
+    cases.append({"kind": "query", "id": 0x1234, "packed": query.pack()})
+
+    def response(instances, with_additionals=True):
+        rec = DNSRecord(DNSHeader(id=0, qr=1, aa=1, rd=0))
+        expected = []
+        for name, port, ip, host in instances:
+            full = f"{name}.{service}"
+            rec.add_answer(RR(service, QTYPE.PTR, ttl=4500, rdata=PTR(full)))
+            if with_additionals:
+                rec.add_ar(RR(full, QTYPE.SRV, ttl=120, rdata=SRV(0, 0, port, host)))
+                rec.add_ar(RR(full, QTYPE.TXT, ttl=4500,
+                              rdata=TXT([b"rpmd=AppleTV14,1", b"rpmrtid=EC05EFDA-0000"])))
+                rec.add_ar(RR(host, QTYPE.A, ttl=120, rdata=A(ip)))
+                expected.append(f'{{ name = "{name}", port = {port}, host = "{host}", ip = "{ip}", '
+                                f'txt = {{ rpmd = "AppleTV14,1", rpmrtid = "EC05EFDA-0000" }} }}')
+            else:
+                expected.append(f'{{ name = "{name}" }}')
+        return rec.pack(), "{ " + ", ".join(expected) + " }"
+
+    packed, exp = response([("Living Room", 49153, "10.0.5.118", "Living-Room.local")])
+    cases.append({"kind": "response", "packed": packed, "services_lua": exp})
+    packed, exp = response([("Living Room", 49153, "10.0.5.118", "Living-Room.local"),
+                            ("Bedroom", 53371, "10.0.8.125", "Bedroom.local")])
+    cases.append({"kind": "response", "packed": packed, "services_lua": exp})
+    packed, exp = response([("Den", 0, "", "")], with_additionals=False)
+    cases.append({"kind": "response", "packed": packed, "services_lua": exp})
+    write("mdns", cases, "dnslib " + dnslib.version + " (uses name compression)")
+
+
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     gen_hkdf()
@@ -342,6 +382,7 @@ def main():
     gen_srp()
     gen_tlv8()
     gen_opack()
+    gen_mdns()
 
 
 if __name__ == "__main__":
