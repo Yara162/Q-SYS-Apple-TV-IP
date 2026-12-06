@@ -119,3 +119,11 @@ t.test("no callback comes near the Core's cap", function()
   env.run(function() return #sock.written > 0 end, 5)
   t.ok(env.max_callback < 150000, "largest callback " .. env.max_callback)
 end)
+
+t.test("closing a socket never assigns nil to a Q-SYS callback", function()
+  local env = start({ DeviceName = "Living Room", Credentials = VALID_CREDS })
+  local sock = discover_and_connect(env)
+  sock:event("Connected")
+  env.trigger("Pair") -- resets the connection, closing the socket
+  t.ok(not logged(env, "CALLBACK ERROR"), table.concat(env.log, "\n"))
+end)

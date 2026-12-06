@@ -4,8 +4,8 @@
 
 PluginInfo = {
   Name = "Apple TV~Apple TV IP Control",
-  Version = "0.1.0",
-  BuildVersion = "0.1.0.0",
+  Version = "0.1.1",
+  BuildVersion = "0.1.1.0",
   Id = "6f3c2a71-5e0b-4d8e-9a54-2b7c1f0e9d31",
   Description = "Controls an Apple TV over the network (Apple's Companion protocol): PIN pairing, remote keys. No bridge PC or IR needed.",
   ShowDebug = true,

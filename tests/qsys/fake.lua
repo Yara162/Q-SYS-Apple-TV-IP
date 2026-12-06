@@ -21,6 +21,23 @@ local M = {}
 
 M.CAP = 200000
 
+-- Q-SYS rejects anything but a function for socket callbacks: assigning
+-- nil to EventHandler raises "bad argument for callback (function expected)".
+local function strict_callbacks(obj, keys)
+  local callbacks = {}
+  return setmetatable(obj, {
+    __index = function(_, k) return callbacks[k] end,
+    __newindex = function(t, k, v)
+      if keys[k] then
+        if type(v) ~= "function" then error("bad argument for callback' (function expected)", 2) end
+        callbacks[k] = v
+      else
+        rawset(t, k, v)
+      end
+    end,
+  })
+end
+
 local function control(name)
   return { Name = name, String = "", Value = 0, Boolean = false, Position = 0 }
 end
@@ -101,7 +118,8 @@ function M.env(opts)
   env.TcpSocket = { Events = Events }
 
   function env.TcpSocket.New()
-    local s = { buffer = "", written = {}, connected = false, ReconnectTimeout = 5 }
+    local s = strict_callbacks({ buffer = "", written = {}, connected = false, ReconnectTimeout = 5 },
+      { EventHandler = true, Connected = true, Reconnect = true, Data = true, Closed = true, Error = true, Timeout = true })
     env.sockets[#env.sockets + 1] = s
     function s:Connect(host, port)
       self.host, self.port = host, port
@@ -150,7 +168,7 @@ function M.env(opts)
   -- UdpSocket ----------------------------------------------------------------
   env.UdpSocket = {}
   function env.UdpSocket.New()
-    local u = { sent = {} }
+    local u = strict_callbacks({ sent = {} }, { Data = true, EventHandler = true })
     env.udps[#env.udps + 1] = u
     function u:Open(ip, port)
       if real then

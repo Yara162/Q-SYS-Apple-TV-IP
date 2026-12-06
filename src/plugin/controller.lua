@@ -130,11 +130,16 @@ function M.start(env)
     end, delay)
   end
 
+  -- Q-SYS rejects nil for socket callbacks ("function expected"), so a
+  -- closed socket gets a handler that ignores everything.
+  local function ignore() end
+
   local function close_socket()
     if sock then
-      sock.EventHandler = nil
-      pcall(function() sock:Disconnect() end)
+      local old = sock
       sock = nil
+      pcall(function() old.EventHandler = ignore end)
+      pcall(function() old:Disconnect() end)
     end
   end
 
