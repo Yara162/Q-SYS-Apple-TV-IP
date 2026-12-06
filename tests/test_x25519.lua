@@ -50,7 +50,7 @@ t.test("RFC 7748 6.1 shared secret, both sides", function()
 end)
 
 t.test("shared secret fits the Core's execution cap", function()
-  local result, slices, largest = t.capped(x25519.shared, alice_priv, bob_pub)
+  local result, slices, largest = t.capped(x25519.shared_task(alice_priv, bob_pub))
   t.eq(result, shared)
   t.ok(largest < 150000, "largest slice " .. largest)
   print("      x25519.shared: " .. slices .. " slices, largest " .. largest .. " instructions")

@@ -9,7 +9,6 @@
 --   sha512.native           -> true if the Q-SYS Crypto library is in use
 
 local plc_sha2 = require("vendor.plc.sha2")
-local sched = require("sched")
 
 local M = {}
 
@@ -49,20 +48,20 @@ end
 
 M.native = native_digest ~= nil
 
--- Reserve the scheduler budget before hashing. The pure-Lua SHA-512 costs
--- about 44 Lua instructions per byte plus 6,000 per call (measured); the
--- native one runs in C and costs a handful.
-local function pure_cost(n) return 44 * n + 6000 end
+M.digest = native_digest or plc_sha2.sha512
+M.hmac = native_hmac or pure_hmac
 
-if M.native then
-  M.digest = function(msg) sched.tick(20); return native_digest(msg) end
-  M.hmac = function(key, msg) sched.tick(20); return native_hmac(key, msg) end
-else
-  M.digest = function(msg) sched.tick(pure_cost(#msg)); return plc_sha2.sha512(msg) end
-  M.hmac = function(key, msg)
-    sched.tick(2 * pure_cost(#msg + 256))
-    return pure_hmac(key, msg)
-  end
+-- Lua instructions to hash n bytes, for task cost accounting: the pure-Lua
+-- SHA-512 costs about 44 per byte plus 6,000 per call (measured); the native
+-- one runs in C and costs a handful.
+function M.cost(n)
+  if M.native then return 50 end
+  return 44 * n + 6000
+end
+
+function M.hmac_cost(n)
+  if M.native then return 50 end
+  return 2 * M.cost(n + 256)
 end
 
 return M

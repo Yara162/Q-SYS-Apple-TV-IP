@@ -5,10 +5,12 @@
 --   ed25519.public_key(seed32)            -> 32-byte public key
 --   ed25519.sign(seed32, msg)             -> 64-byte signature
 --   ed25519.verify(public32, msg, sig64)  -> boolean
+--   ed25519.public_key_task, ed25519.sign_task, ed25519.verify_task
+--       the same as resumable tasks (see task.lua) for the Q-SYS Core
 
 local sha512 = require("crypto.sha512")
 local fe = require("crypto.fe25519")
-local sched = require("sched")
+local task = require("task")
 
 local function unhex(h)
   return (h:gsub("..", function(b) return string.char(tonumber(b, 16)) end))
@@ -27,6 +29,13 @@ local A, Z, M, S = fe.add, fe.sub, fe.mul, fe.sq
 
 -- Instructions per point addition: 9 multiplies, 8 adds/subs, temporaries.
 local ADD_COST = 9 * fe.MUL_COST + 8 * fe.ADD_COST + 200
+-- Per scalar-multiplication bit: two additions and two 4-coordinate swaps.
+local BIT_COST = 2 * ADD_COST + 8 * fe.CSWAP_COST + 100
+-- Encoding a point: one inversion, two multiplies, one tobytes.
+local PACK_COST = fe.INVERT_COST + 2 * fe.MUL_COST + 2 * fe.TOBYTES_COST + 500
+-- reduce() of a 64-byte hash, and the sign step's 32x32 product plus modL.
+local REDUCE_COST = 25000
+local SIGN_S_COST = 45000
 -- Group order L, little-endian bytes.
 local L = {0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2,
            0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10}
@@ -73,23 +82,24 @@ local function pack(p)
   return r:sub(1, 31) .. string.char(r:byte(32) ~ (par25519(tx) << 7))
 end
 
--- p = s * q, where s is a 32-byte little-endian scalar (byte table).
-local function scalarmult(p, q, s)
+-- Task: p = s * q, where s is a 32-byte little-endian scalar (byte table).
+-- One task unit per bit.
+local function scalarmult_task(p, q, s)
   set25519(p[1], gf0); set25519(p[2], gf1); set25519(p[3], gf1); set25519(p[4], gf0)
-  for i = 255, 0, -1 do
+  return task.loop(256, function(n)
+    local i = 256 - n -- bits 255 down to 0
     local b = (s[(i >> 3) + 1] >> (i & 7)) & 1
     cswap(p, q, b)
     add(q, p)
     add(p, p)
     cswap(p, q, b)
-    sched.tick(2 * ADD_COST + 8 * fe.CSWAP_COST)
-  end
+  end, BIT_COST)
 end
 
-local function scalarbase(p, s)
+local function scalarbase_task(p, s)
   local q = {gf(), gf(), gf(), gf()}
   set25519(q[1], X); set25519(q[2], Y); set25519(q[3], gf1); M(q[4], X, Y)
-  scalarmult(p, q, s)
+  return scalarmult_task(p, q, s)
 end
 
 local function point() return {gf(), gf(), gf(), gf()} end
@@ -140,31 +150,43 @@ end
 
 local ed25519 = {}
 
-function ed25519.public_key(seed)
-  local d = expand(seed)
-  local p = point()
-  scalarbase(p, d)
-  return pack(p)
+local HASH = function(n) return sha512.cost(n) end
+
+function ed25519.public_key_task(seed)
+  local d, p = nil, point()
+  return task.seq({
+    { function() d = expand(seed) end, HASH(32) + 500 },
+    function() return scalarbase_task(p, d) end,
+    { function() return pack(p) end, PACK_COST },
+  })
 end
 
-function ed25519.sign(seed, msg)
-  local d = expand(seed)
-  local pk = ed25519.public_key(seed)
-  local prefix = string_of({table.unpack(d, 33, 64)}, 32)
-  local r = reduce(sha512.digest(prefix .. msg))
+function ed25519.sign_task(seed, msg)
+  local d, pk, r, Rs
   local p = point()
-  scalarbase(p, r)
-  local Rs = pack(p)
-  local h = reduce(sha512.digest(Rs .. pk .. msg))
-  local x = {}
-  for i = 1, 64 do x[i] = 0 end
-  for i = 1, 32 do x[i] = r[i] end
-  for i = 1, 32 do
-    for j = 1, 32 do x[i + j - 1] = x[i + j - 1] + h[i] * d[j] end
-  end
-  local s = {}
-  modL(s, x)
-  return Rs .. string_of(s, 32)
+  return task.seq({
+    { function() d = expand(seed) end, HASH(32) + 500 },
+    function() return ed25519.public_key_task(seed) end,
+    { function(public)
+        pk = public
+        local prefix = string_of({table.unpack(d, 33, 64)}, 32)
+        r = reduce(sha512.digest(prefix .. msg))
+      end, HASH(32 + #msg) + REDUCE_COST },
+    function() return scalarbase_task(p, r) end,
+    { function() Rs = pack(p) end, PACK_COST },
+    { function()
+        local h = reduce(sha512.digest(Rs .. pk .. msg))
+        local x = {}
+        for i = 1, 64 do x[i] = 0 end
+        for i = 1, 32 do x[i] = r[i] end
+        for i = 1, 32 do
+          for j = 1, 32 do x[i + j - 1] = x[i + j - 1] + h[i] * d[j] end
+        end
+        local sc = {}
+        modL(sc, x)
+        return Rs .. string_of(sc, 32)
+      end, HASH(64 + #msg) + REDUCE_COST + SIGN_S_COST },
+  })
 end
 
 -- Decode a public key into -A (TweetNaCl unpackneg). Returns nil if invalid.
@@ -206,21 +228,39 @@ local function scalar_is_canonical(s)
   return false -- equal to L
 end
 
-function ed25519.verify(public, msg, sig)
+function ed25519.verify_task(public, msg, sig)
   if type(sig) ~= "string" or #sig ~= 64 or type(public) ~= "string" or #public ~= 32 then
-    return false
+    return task.value(false)
   end
   local Rs, Ss = sig:sub(1, 32), sig:sub(33, 64)
-  if not scalar_is_canonical(Ss) then return false end
-  local q = unpackneg(public)
-  if not q then return false end
-  local h = reduce(sha512.digest(Rs .. public .. msg))
-  local p = point()
-  scalarmult(p, q, h)
-  local sb = point()
-  scalarbase(sb, bytes_of(Ss))
-  add(p, sb)
-  return pack(p) == Rs
+  if not scalar_is_canonical(Ss) then return task.value(false) end
+  local q, h
+  local p, sb = point(), point()
+  local invalid = false
+  return task.seq({
+    { function()
+        q = unpackneg(public)
+        if not q then invalid = true; return end
+        h = reduce(sha512.digest(Rs .. public .. msg))
+      end, fe.POW22523_COST + 20 * fe.MUL_COST + 6 * fe.TOBYTES_COST + HASH(64 + #msg) + REDUCE_COST },
+    function()
+      if invalid then return end
+      return scalarmult_task(p, q, h)
+    end,
+    function()
+      if invalid then return end
+      return scalarbase_task(sb, bytes_of(Ss))
+    end,
+    { function()
+        if invalid then return false end
+        add(p, sb)
+        return pack(p) == Rs
+      end, ADD_COST + PACK_COST },
+  })
 end
+
+function ed25519.public_key(seed) return task.sync(ed25519.public_key_task(seed)) end
+function ed25519.sign(seed, msg) return task.sync(ed25519.sign_task(seed, msg)) end
+function ed25519.verify(public, msg, sig) return task.sync(ed25519.verify_task(public, msg, sig)) end
 
 return ed25519

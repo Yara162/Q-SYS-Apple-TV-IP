@@ -3,6 +3,9 @@
 --   aead.seal(key, nonce12, plaintext, aad)  -> ciphertext .. 16-byte tag
 --   aead.open(key, nonce12, sealed, aad)     -> plaintext, or nil if the tag
 --                                               does not verify
+--   aead.seal_task, aead.open_task           the same as resumable tasks
+--                                               (open's result is false on
+--                                               a bad tag)
 --   aead.label_nonce("PS-Msg05")             -> "\0\0\0\0PS-Msg05"
 --       pairing messages (pyatv Chacha20Cipher8byteNonce)
 --   aead.counter_nonce(n)                    -> 8-byte little-endian n, then
@@ -12,7 +15,7 @@
 local plc_aead = require("vendor.plc.aead_chacha_poly")
 local chacha20 = require("vendor.plc.chacha20")
 local poly1305 = require("vendor.plc.poly1305")
-local sched = require("sched")
+local task = require("task")
 
 local M = {}
 
@@ -20,41 +23,44 @@ local TAG_LEN = 16
 
 local function pad16(s) return ("\0"):rep((16 - #s % 16) % 16) end
 
--- Work in 1 KB chunks so large frames (an app list is ~3.5 KB) are split
--- across scheduler slices. Costs are Lua instructions, measured.
-local CHUNK = 1024
-local CHACHA_COST = 70 * CHUNK + 200
-local POLY_COST = 8 * CHUNK + 100
+-- Work in 512-byte chunks so large frames (an app list is ~3.5 KB) are
+-- split across task units. Costs are Lua instructions, measured.
+local CHUNK = 512
+local CHACHA_COST = 70 * CHUNK + 300
+local POLY_COST = 8 * CHUNK + 200
 
--- ChaCha20 keystream XOR from block counter 1, chunk by chunk.
-local function xor_stream(key, nonce, data)
+-- Task: ChaCha20 keystream XOR from block counter 1, chunk by chunk.
+local function xor_task(key, nonce, data)
   local out = {}
-  for pos = 1, #data, CHUNK do
-    sched.tick(CHACHA_COST)
-    out[#out + 1] = chacha20.encrypt(key, 1 + (pos - 1) // 64, nonce, data:sub(pos, pos + CHUNK - 1))
-  end
-  return table.concat(out)
+  local n = (#data + CHUNK - 1) // CHUNK
+  return task.seq({
+    function()
+      return task.loop(n, function(c)
+        local pos = (c - 1) * CHUNK + 1
+        out[c] = chacha20.encrypt(key, 1 + (pos - 1) // 64, nonce, data:sub(pos, pos + CHUNK - 1))
+      end, CHACHA_COST)
+    end,
+    function() return table.concat(out) end,
+  })
 end
 
--- Poly1305 tag over aad and ciphertext (RFC 8439 section 2.8).
-local function tag_of(key, nonce, aad, ct)
-  local otk = plc_aead.poly_keygen(key, nonce)
+-- Task: Poly1305 tag over aad and ciphertext (RFC 8439 section 2.8).
+local function tag_task(key, nonce, aad, ct)
   local mac_data = aad .. pad16(aad) .. ct .. pad16(ct)
     .. string.pack("<I8", #aad) .. string.pack("<I8", #ct)
-  local st = poly1305.init(otk)
-  -- update() needs 16-byte multiples except for the last piece; CHUNK is one.
-  for pos = 1, #mac_data, CHUNK do
-    sched.tick(POLY_COST)
-    poly1305.update(st, mac_data:sub(pos, pos + CHUNK - 1))
-  end
-  return poly1305.finish(st)
-end
-
-function M.seal(key, nonce, plaintext, aad)
-  assert(#key == 32, "aead: key must be 32 bytes")
-  assert(#nonce == 12, "aead: nonce must be 12 bytes")
-  local ct = xor_stream(key, nonce, plaintext)
-  return ct .. tag_of(key, nonce, aad or "", ct)
+  local st
+  local n = (#mac_data + CHUNK - 1) // CHUNK
+  return task.seq({
+    { function() st = poly1305.init(plc_aead.poly_keygen(key, nonce)) end, 3000 },
+    function()
+      -- update() needs 16-byte multiples except for the last piece.
+      return task.loop(n, function(c)
+        local pos = (c - 1) * CHUNK + 1
+        poly1305.update(st, mac_data:sub(pos, pos + CHUNK - 1))
+      end, POLY_COST)
+    end,
+    { function() return poly1305.finish(st) end, 500 },
+  })
 end
 
 -- Compare without returning early, so timing does not reveal where a
@@ -66,14 +72,46 @@ local function equal(a, b)
   return diff == 0
 end
 
-function M.open(key, nonce, sealed, aad)
+local function check(key, nonce)
   assert(#key == 32, "aead: key must be 32 bytes")
   assert(#nonce == 12, "aead: nonce must be 12 bytes")
-  if #sealed < TAG_LEN then return nil end
+end
+
+function M.seal_task(key, nonce, plaintext, aad)
+  check(key, nonce)
+  local ct
+  return task.seq({
+    function() return xor_task(key, nonce, plaintext) end,
+    function(result)
+      ct = result
+      return tag_task(key, nonce, aad or "", ct)
+    end,
+    function(tag) return ct .. tag end,
+  })
+end
+
+-- Result: the plaintext, or false if the tag does not verify.
+function M.open_task(key, nonce, sealed, aad)
+  check(key, nonce)
+  if #sealed < TAG_LEN then return task.value(false) end
   local ct, tag = sealed:sub(1, -TAG_LEN - 1), sealed:sub(-TAG_LEN)
-  -- Compare tags here rather than calling plc's decrypt, which uses ==.
-  if not equal(tag_of(key, nonce, aad or "", ct), tag) then return nil end
-  return xor_stream(key, nonce, ct)
+  return task.seq({
+    -- Check the tag (computed here rather than with plc's decrypt, which
+    -- compares tags with ==) before decrypting anything.
+    function() return tag_task(key, nonce, aad or "", ct) end,
+    function(expected)
+      if not equal(expected, tag) then return false end
+      return xor_task(key, nonce, ct)
+    end,
+  })
+end
+
+function M.seal(key, nonce, plaintext, aad)
+  return task.sync(M.seal_task(key, nonce, plaintext, aad))
+end
+
+function M.open(key, nonce, sealed, aad)
+  return task.sync(M.open_task(key, nonce, sealed, aad)) or nil
 end
 
 function M.label_nonce(label)

@@ -25,7 +25,9 @@ pip install cryptography "srptools<2" pyatv==0.18.0
 python3 tools/gen_vectors.py
 ```
 
-To check the code on a real Core, build `dist/core-check.lua` with `tools/build_core_check.sh` (it is also committed). Paste it into a Control Script component and run it: it checks each primitive against a known answer and prints a timing table to the debug output.
+To check the code on a real Core, build `dist/core-check.lua` with `tools/build_core_check.sh` (it is also committed). Paste it into a Control Script component and run it: it checks each primitive against a known answer and prints a timing table to the debug output. Run it first under the simulated Core cap with `lua5.3 tools/sim_core.lua dist/core-check.lua`.
+
+The Core stops a script after about 200,000 Lua instructions in one timer callback, so long computations are written as resumable tasks (`src/task.lua`); see "Core execution cap" in the build plan.
 
 Source layout:
 

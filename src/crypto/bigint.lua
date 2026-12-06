@@ -5,8 +5,9 @@
 -- Montgomery inner step t + a*b + m*n + carry stays under 2^62, inside Lua's
 -- signed 64-bit integers.
 --
--- Montgomery multiplication ticks the scheduler once per row, so SRP runs in
--- slices inside a coroutine on the Q-SYS Core (see sched.lua).
+-- The Montgomery operations also come as resumable tasks (see task.lua) that
+-- do one row of a multiplication per unit, so SRP fits the Q-SYS Core's
+-- per-callback instruction cap.
 --
 -- Only what SRP needs is here: byte conversion, add, sub, compare, plain
 -- multiply, and Montgomery modular multiply/exponentiate. There is no
@@ -17,11 +18,11 @@
 --   bigint.add(a, b)  bigint.sub(a, b) (a >= b)  bigint.mul(a, b)
 --   local ctx = bigint.mont(N_bytes)          (N odd)
 --   ctx:modmul(a, b)                -> a*b mod N        (a, b < N)
---   ctx:modpow(base, exp, step)     -> base^exp mod N   (base < N)
---     step, if given, is called every 32 modular multiplications so a
---     caller can yield (e.g. from a coroutine on the Q-SYS Core).
+--   ctx:modpow(base, exp)           -> base^exp mod N   (base < N)
+--   bigint.mont_task(N_bytes), ctx:modmul_task(a, b), ctx:modpow_task(base, exp)
+--       the same as tasks; .result holds the value when done
 
-local sched = require("sched")
+local task = require("task")
 
 local M = {}
 
@@ -163,53 +164,78 @@ local function sub_in_place(r, N, k)
   r[k + 1] = (r[k + 1] or 0) - borrow
 end
 
--- Lua VM instructions per Montgomery row, per limb (measured), for ticking.
+-- Lua VM instructions per Montgomery row, per limb (measured), for tasks.
 local ROW_COST_PER_LIMB = 16
 
--- Montgomery product a*b*R^-1 mod N (CIOS with the multiply and reduce
--- loops fused), with R = 2^(30k). a, b are k-limb arrays < N. Returns a new
--- k-limb array < N.
-function Mont:mul(a, b)
-  local N, k, n0 = self.N, self.k, self.n0
-  local tick, row_cost = sched.tick, self.row_cost
-  local t = {}
-  for i = 1, k + 1 do t[i] = 0 end
-  local N1, b1 = N[1], b[1]
-  for i = 1, k do
-    local ai = a[i]
-    local s = t[1] + ai * b1
-    local m = ((s & MASK) * n0) & MASK
-    local C = (s + m * N1) >> BITS
-    for j = 2, k do
-      s = t[j] + ai * b[j] + m * N[j] + C
-      t[j - 1] = s & MASK
-      C = s >> BITS
-    end
-    s = t[k + 1] + C
-    t[k] = s & MASK
-    t[k + 1] = s >> BITS
-    tick(row_cost)
+-- One row of a Montgomery product (CIOS with the multiply and reduce loops
+-- fused): t = (t + a[i] * b + m * N) / 2^30. t has k + 1 limbs.
+local function mont_row(t, ai, b, N, k, n0)
+  local s = t[1] + ai * b[1]
+  local m = ((s & MASK) * n0) & MASK
+  local C = (s + m * N[1]) >> BITS
+  for j = 2, k do
+    s = t[j] + ai * b[j] + m * N[j] + C
+    t[j - 1] = s & MASK
+    C = s >> BITS
   end
+  s = t[k + 1] + C
+  t[k] = s & MASK
+  t[k + 1] = s >> BITS
+end
+
+local function mont_finish(t, N, k)
   if geq(t, N, k) then sub_in_place(t, N, k) end
   t[k + 1] = nil
   return t
 end
 
-function M.mont(N_bytes)
+-- Montgomery product a*b*R^-1 mod N, with R = 2^(30k). a, b are k-limb
+-- arrays < N. Returns a new k-limb array < N.
+function Mont:mul(a, b)
+  local N, k, n0 = self.N, self.k, self.n0
+  local t = {}
+  for i = 1, k + 1 do t[i] = 0 end
+  for i = 1, k do mont_row(t, a[i], b, N, k, n0) end
+  return mont_finish(t, N, k)
+end
+
+-- The same as a task: one row per unit.
+function Mont:mul_task(a, b)
+  local N, k, n0 = self.N, self.k, self.n0
+  local t = {}
+  for i = 1, k + 1 do t[i] = 0 end
+  local i = 1
+  local row_cost = self.row_cost
+  local tk
+  tk = task.new(function(_, budget)
+    local used = 0
+    while i <= k do
+      if used > 0 and used + row_cost > budget then return used, false end
+      mont_row(t, a[i], b, N, k, n0)
+      used = used + row_cost
+      i = i + 1
+    end
+    tk.result = mont_finish(t, N, k)
+    return used + 20 * k, true
+  end)
+  return tk
+end
+
+-- Context setup: n0 = -N^-1 mod 2^30, and R^2 mod N by 2 * 30k doublings of
+-- 1 with conditional subtraction (no general division needed).
+function M.mont_task(N_bytes)
   local N = M.from_bytes(N_bytes)
   if N[1] & 1 == 0 then error("bigint: modulus must be odd") end
   local k = #N
   local ctx = setmetatable({N = N, k = k, row_cost = ROW_COST_PER_LIMB * k}, Mont)
 
-  -- n0 = -N^-1 mod 2^30, by Newton iteration (each step doubles the
-  -- number of correct low bits).
+  -- Newton iteration: each step doubles the number of correct low bits.
   local inv = 1
   for _ = 1, 5 do inv = (inv * (2 - N[1] * inv)) & MASK end
   ctx.n0 = (-inv) & MASK
 
-  -- R^2 mod N by repeated doubling of 1 with conditional subtraction.
   local r = fixed({1}, k)
-  for _ = 1, 2 * BITS * k do
+  local function double()
     local carry = 0
     for i = 1, k do
       local s = (r[i] << 1) | carry
@@ -219,36 +245,69 @@ function M.mont(N_bytes)
     r[k + 1] = carry
     if geq(r, N, k) then sub_in_place(r, N, k) end
     r[k + 1] = nil
-    sched.tick(12 * k)
   end
-  ctx.R2 = r
-  ctx.one = fixed({1}, k)
-  return ctx
+  return task.seq({
+    function() return task.loop(2 * BITS * k, double, 16 * k) end,
+    function()
+      ctx.R2 = r
+      ctx.one = fixed({1}, k)
+      return ctx
+    end,
+  })
 end
 
-function Mont:modmul(a, b)
-  local k = self.k
-  local ab = self:mul(fixed(a, k), fixed(b, k)) -- a*b*R^-1
-  return normalize(self:mul(ab, self.R2))       -- a*b
+function M.mont(N_bytes) return task.sync(M.mont_task(N_bytes)) end
+
+-- Runs a list of operations on named slots: {"mul", dst, a, b} is a
+-- Montgomery product (as a row-by-row task), {"copy", dst, src} a copy.
+local function ops_task(ctx, slots, ops)
+  local i, current = 1, nil
+  return task.new(function(_, budget)
+    local used = 0
+    while i <= #ops do
+      local op = ops[i]
+      if op[1] == "copy" then
+        slots[op[2]] = slots[op[3]]
+        used = used + 10
+        i = i + 1
+      else
+        current = current or ctx:mul_task(slots[op[3]], slots[op[4]])
+        local u, done = current:run(budget - used)
+        used = used + u
+        if not done then return used, false end
+        slots[op[2]] = current.result
+        current = nil
+        i = i + 1
+      end
+      if used >= budget and i <= #ops then return used, false end
+    end
+    return used, true
+  end)
 end
+
+-- a*b mod N = Mont(Mont(a, b), R^2).
+function Mont:modmul_task(a, b)
+  local slots = { a = fixed(a, self.k), b = fixed(b, self.k), R2 = self.R2 }
+  return task.seq({
+    function() return ops_task(self, slots, { { "mul", "ab", "a", "b" }, { "mul", "r", "ab", "R2" } }) end,
+    function() return normalize(slots.r) end,
+  })
+end
+
+function Mont:modmul(a, b) return task.sync(self:modmul_task(a, b)) end
 
 -- Fixed 4-bit window exponentiation: about bits + bits/4 + 15 Montgomery
 -- products instead of about 1.5 * bits for plain square-and-multiply.
-function Mont:modpow(base, exp, step)
+function Mont:modpow_task(base, exp)
   local k = self.k
-  local count = 0
-  local function mul(a, b)
-    count = count + 1
-    if step and count % 32 == 0 then step() end
-    return self:mul(a, b)
-  end
-  -- table[w] = base^w in Montgomery form, w = 0..15
-  local tbl = {}
-  tbl[0] = self:mul(self.one, self.R2)
-  tbl[1] = self:mul(fixed(base, k), self.R2)
-  for w = 2, 15 do tbl[w] = mul(tbl[w - 1], tbl[1]) end
+  local slots = { base = fixed(base, k), R2 = self.R2, one = self.one }
+  local ops = {
+    { "mul", 0, "one", "R2" },  -- 1 in Montgomery form
+    { "mul", 1, "base", "R2" }, -- base in Montgomery form
+  }
+  for w = 2, 15 do ops[#ops + 1] = { "mul", w, w - 1, 1 } end
 
-  -- 4-bit windows of the exponent, from the top; window w covers bits
+  -- 4-bit windows of the exponent from the top; window w covers bits
   -- 4w .. 4w+3 (limbs are 30 bits, so a window may span two limbs).
   local function window(w)
     local v = 0
@@ -259,18 +318,26 @@ function Mont:modpow(base, exp, step)
     end
     return v
   end
-  local x = nil
+  local started = false
   for w = (#exp * BITS + 3) // 4 - 1, 0, -1 do
     local v = window(w)
-    if x then
-      for _ = 1, 4 do x = mul(x, x) end
-      if v ~= 0 then x = mul(x, tbl[v]) end
+    if started then
+      for _ = 1, 4 do ops[#ops + 1] = { "mul", "x", "x", "x" } end
+      if v ~= 0 then ops[#ops + 1] = { "mul", "x", "x", v } end
     elseif v ~= 0 then
-      x = tbl[v]
+      ops[#ops + 1] = { "copy", "x", v }
+      started = true
     end
   end
-  x = x or tbl[0]
-  return normalize(self:mul(x, self.one)) -- leave Montgomery form
+  if not started then ops[#ops + 1] = { "copy", "x", 0 } end
+  ops[#ops + 1] = { "mul", "result", "x", "one" } -- leave Montgomery form
+
+  return task.seq({
+    function() return ops_task(self, slots, ops) end,
+    function() return normalize(slots.result) end,
+  })
 end
+
+function Mont:modpow(base, exp) return task.sync(self:modpow_task(base, exp)) end
 
 return M

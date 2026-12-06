@@ -6,9 +6,12 @@
 --
 --   local c = srp.client("Pair-Setup", pin, a_bytes)  -- a: 32 random bytes
 --   c:public_key()                -> A, minimal big-endian bytes (as pyatv sends)
---   c:process(B, salt, step)      -> M1 (64 bytes), or nil, "invalid B"
+--   c:process(B, salt)            -> M1 (64 bytes), or nil, "invalid B"
 --                                    also sets c.K (64-byte session key)
 --   c:verify_server(M2)           -> true if the Apple TV's proof matches
+--   srp.client_task(...), c:process_task(B, salt)
+--       the same as resumable tasks (see task.lua) for the Q-SYS Core; the
+--       process task's result is M1, or false with c.err set
 --
 -- Values:  k  = H(N | PAD(g))           x = H(salt | H(I ":" P))
 --          u  = H(PAD(A) | PAD(B))      S = (B - k*g^x)^(a + u*x) mod N
@@ -18,6 +21,7 @@
 
 local bigint = require("crypto.bigint")
 local sha512 = require("crypto.sha512")
+local task = require("task")
 
 local H = sha512.digest
 
@@ -60,47 +64,74 @@ end
 local Client = {}
 Client.__index = Client
 
-function M.client(username, password, a_bytes)
-  ctx = ctx or bigint.mont(M.N)
+function M.client_task(username, password, a_bytes)
   local self = setmetatable({}, Client)
   self.I = username
   self.P = tostring(password)
   self.a = bigint.from_bytes(a_bytes)
-  self.A = ctx:modpow(g, self.a)
-  return self
+  return task.seq({
+    function() if not ctx then return bigint.mont_task(M.N) end end,
+    function(new_ctx)
+      ctx = ctx or new_ctx
+      return ctx:modpow_task(g, self.a)
+    end,
+    function(A)
+      self.A = A
+      return self
+    end,
+  })
+end
+
+function M.client(username, password, a_bytes)
+  return task.sync(M.client_task(username, password, a_bytes))
 end
 
 function Client:public_key()
   return minimal(self.A)
 end
 
-function Client:process(B_bytes, salt, step)
+function Client:process_task(B_bytes, salt)
   local B = bigint.from_bytes(B_bytes)
   if bigint.cmp(B, {0}) == 0 or bigint.cmp(B, N) >= 0 then
-    return nil, "invalid B"
+    self.err = "invalid B"
+    return task.value(false)
   end
   local A_min, B_min = minimal(self.A), minimal(B)
+  local k, x, u, kv
+  local HASH = sha512.cost
+  return task.seq({
+    { function()
+        k = bigint.from_bytes(H(M.N .. pad(G)))
+        x = bigint.from_bytes(H(salt .. H(self.I .. ":" .. self.P)))
+        u = bigint.from_bytes(H(pad(A_min) .. pad(B_min)))
+      end, 2 * HASH(2 * N_LEN) + 2 * HASH(64) + 5000 },
+    -- v = g^x, then k * v mod N
+    function() return ctx:modpow_task(g, x) end,
+    function(v) return ctx:modmul_task(k, v) end,
+    -- S = (B - k * v)^(a + u * x) mod N
+    { function(result)
+        kv = result
+        local base
+        if bigint.cmp(B, kv) >= 0 then
+          base = bigint.sub(B, kv)
+        else
+          base = bigint.sub(bigint.add(B, N), kv)
+        end
+        return ctx:modpow_task(base, bigint.add(self.a, bigint.mul(u, x)))
+      end, 40000 },
+    { function(S)
+        self.K = H(minimal(S))
+        local hn_xor_hg = strip(xor(H(M.N), H(G)))
+        self.M1 = H(hn_xor_hg .. strip(H(self.I)) .. salt .. A_min .. B_min .. self.K)
+        return self.M1
+      end, 4 * HASH(N_LEN) + HASH(4 * N_LEN) + 10000 },
+  })
+end
 
-  local k = bigint.from_bytes(H(M.N .. pad(G)))
-  local x = bigint.from_bytes(H(salt .. H(self.I .. ":" .. self.P)))
-  local u = bigint.from_bytes(H(pad(A_min) .. pad(B_min)))
-
-  -- base = (B - k * g^x) mod N
-  local v = ctx:modpow(g, x, step)
-  local kv = ctx:modmul(k, v)
-  local base
-  if bigint.cmp(B, kv) >= 0 then
-    base = bigint.sub(B, kv)
-  else
-    base = bigint.sub(bigint.add(B, N), kv)
-  end
-
-  local S = ctx:modpow(base, bigint.add(self.a, bigint.mul(u, x)), step)
-  self.K = H(minimal(S))
-
-  local hn_xor_hg = strip(xor(H(M.N), H(G)))
-  self.M1 = H(hn_xor_hg .. strip(H(self.I)) .. salt .. A_min .. B_min .. self.K)
-  return self.M1
+function Client:process(B_bytes, salt)
+  local m1 = task.sync(self:process_task(B_bytes, salt))
+  if not m1 then return nil, self.err end
+  return m1
 end
 
 function Client:verify_server(M2)

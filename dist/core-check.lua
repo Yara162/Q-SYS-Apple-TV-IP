@@ -803,43 +803,134 @@ return {
 
 end
 
-__modules["sched"] = function(require) -- src/sched.lua
--- Cooperative slicing for the Q-SYS Core's execution cap.
+__modules["task"] = function(require) -- src/task.lua
+-- Resumable tasks for the Q-SYS Core's execution cap.
 --
--- The Core stops a script that runs more than about 200,000 Lua VM
--- instructions without returning to the event loop ("Max execution limits
--- exceeded"); the count restarts each time a coroutine is resumed from a
--- Timer callback. Long computations therefore run inside a coroutine and
--- call sched.tick(cost) from their hot loops, where cost is the number of
--- instructions in one unit of work (measured with a count hook). tick
--- reserves that much: if it would take the running total past
--- sched.BUDGET, tick yields first and the unit starts a fresh slice. The
--- caller resumes the coroutine from a timer.
+-- The Core stops a script after about 200,000 Lua VM instructions in one
+-- timer callback ("Max execution limits exceeded"). The count is kept per
+-- Lua thread and set from C, so a long-lived coroutine keeps accumulating
+-- across resumes and dies too. Long computations are therefore written as
+-- tasks: objects that keep their own state and do a bounded amount of work
+-- per call. A driver calls task:run(budget) from successive timer callbacks.
 --
--- Outside a coroutine (or in one that cannot yield) tick does nothing, so the
--- same code runs unchanged on a PC.
+-- Costs are Lua VM instructions, measured with a count hook on a PC (the Core
+-- runs the same Lua 5.3 bytecode).
 --
--- Hot loops must not tick while module-level scratch state is half-updated,
--- and only one long computation may run at a time per Lua state.
+--   t:run(budget) -> used, done     run units until the next would exceed
+--                                   budget (always at least one unit)
+--   t.result                        the value, once done
+--
+--   task.loop(n, body, cost)        body(i) for i = 1..n, each costing cost
+--   task.seq(steps)                 run steps in order. A step is a function
+--                                   (or {function, cost}) called with the
+--                                   previous step's value; it returns a value
+--                                   or a task, which is run before moving on.
+--   task.value(v)                   a finished task holding v
+--   task.new(run)                   a custom task from run(self, budget)
+--   task.is_task(x)
+--   task.sync(t)                    run to completion now; returns t.result
+--   task.drive(t, on_done, budget)  on the Core: run over Timer.CallAfter
 
-local sched = {}
+local task = {}
 
-sched.BUDGET = 100000
+task.BUDGET = 100000
 
-local used = 0
+-- Default cost of a plain function step in task.seq.
+local STEP_COST = 1000
 
-function sched.tick(cost)
-  if used + cost > sched.BUDGET then
-    used = 0
-    if coroutine.isyieldable() then coroutine.yield() end
-  end
-  used = used + cost
+local TaskMT = {}
+TaskMT.__index = TaskMT
+
+function task.is_task(x)
+  return getmetatable(x) == TaskMT
 end
 
--- Call when resuming after an outside yield, so the budget starts fresh.
-function sched.reset() used = 0 end
+local function new(run)
+  return setmetatable({ run = run }, TaskMT)
+end
 
-return sched
+-- A custom task: run(self, budget) -> used, done; set self.result when done.
+task.new = new
+
+function task.value(v)
+  local t = new(function() return 0, true end)
+  t.result = v
+  return t
+end
+
+function task.loop(n, body, cost)
+  local i = 1
+  return new(function(_, budget)
+    local used = 0
+    while i <= n do
+      if used > 0 and used + cost > budget then return used, false end
+      body(i)
+      used = used + cost
+      i = i + 1
+    end
+    return used, true
+  end)
+end
+
+function task.seq(steps)
+  local i, current, value = 1, nil, nil
+  local t
+  t = new(function(_, budget)
+    local used = 0
+    while i <= #steps do
+      if current then
+        local u, done = current:run(budget - used)
+        used = used + u
+        if not done then return used, false end
+        value = current.result
+        current = nil
+        i = i + 1
+      else
+        local step, cost = steps[i], STEP_COST
+        if type(step) == "table" then step, cost = step[1], step[2] end
+        if used > 0 and used + cost > budget then return used, false end
+        local r = step(value)
+        used = used + cost
+        if task.is_task(r) then
+          current = r
+        else
+          value = r
+          i = i + 1
+        end
+      end
+    end
+    t.result = value
+    return used, true
+  end)
+  return t
+end
+
+function task.sync(t)
+  local done
+  repeat
+    local _
+    _, done = t:run(math.maxinteger)
+  until done
+  return t.result
+end
+
+-- Run t on the Q-SYS Core, one budget per timer callback; then on_done(result).
+-- on_error(message) is called if a step raises an error.
+function task.drive(t, on_done, budget, on_error)
+  budget = budget or task.BUDGET
+  local function step()
+    local ok, used_or_err, done = pcall(t.run, t, budget)
+    if not ok then
+      if on_error then return on_error(used_or_err) end
+      error(used_or_err)
+    end
+    if done then return on_done(t.result) end
+    Timer.CallAfter(step, 0)
+  end
+  Timer.CallAfter(step, 0)
+end
+
+return task
 
 end
 
@@ -931,10 +1022,10 @@ __modules["crypto.fe25519"] = function(require) -- src/crypto/fe25519.lua
 -- Every operation writes its result into the first argument, which may alias
 -- an input. add and sub carry their result, so any chain of operations keeps
 -- limbs small enough that products cannot overflow 64-bit integers.
--- invert and pow22523 call sched.tick, so they yield inside a coroutine.
+-- invert and pow22523 each take about 60,000 instructions, under one task
+-- budget, so they run as single task units (INVERT_COST, POW22523_COST).
 
 local mul_gen = require("crypto.fe25519_mul")
-local sched = require("sched")
 
 local M = {}
 
@@ -942,12 +1033,15 @@ M.mul = mul_gen.mul
 M.sq = mul_gen.sq
 local mul, sq = mul_gen.mul, mul_gen.sq
 
--- Lua VM instructions per operation (measured with a count hook), for
--- sched.tick accounting.
+-- Lua VM instructions per operation (measured with a count hook), for task
+-- cost accounting.
 M.MUL_COST = 315
 M.SQ_COST = 220
 M.ADD_COST = 160
 M.CSWAP_COST = 126
+M.INVERT_COST = 60000
+M.POW22523_COST = 60000
+M.TOBYTES_COST = 1200
 
 local WIDTH = { 26, 25, 26, 25, 26, 25, 26, 25, 26, 25 }
 
@@ -1084,13 +1178,10 @@ function M.equal(f, g)
   return M.tobytes(f) == M.tobytes(g)
 end
 
--- n successive squarings of f into h, ticking the scheduler.
+-- n successive squarings of f into h.
 local function sqn(h, f, n)
   sq(h, f)
-  for _ = 2, n do
-    sq(h, h)
-    sched.tick(M.SQ_COST)
-  end
+  for _ = 2, n do sq(h, h) end
 end
 
 -- h = z^(p - 2) = 1/z  (ref10 addition chain: 254 squarings, 11 multiplies)
@@ -1165,7 +1256,6 @@ __modules["crypto.sha512"] = function(require) -- src/crypto/sha512.lua
 --   sha512.native           -> true if the Q-SYS Crypto library is in use
 
 local plc_sha2 = require("vendor.plc.sha2")
-local sched = require("sched")
 
 local M = {}
 
@@ -1205,20 +1295,20 @@ end
 
 M.native = native_digest ~= nil
 
--- Reserve the scheduler budget before hashing. The pure-Lua SHA-512 costs
--- about 44 Lua instructions per byte plus 6,000 per call (measured); the
--- native one runs in C and costs a handful.
-local function pure_cost(n) return 44 * n + 6000 end
+M.digest = native_digest or plc_sha2.sha512
+M.hmac = native_hmac or pure_hmac
 
-if M.native then
-  M.digest = function(msg) sched.tick(20); return native_digest(msg) end
-  M.hmac = function(key, msg) sched.tick(20); return native_hmac(key, msg) end
-else
-  M.digest = function(msg) sched.tick(pure_cost(#msg)); return plc_sha2.sha512(msg) end
-  M.hmac = function(key, msg)
-    sched.tick(2 * pure_cost(#msg + 256))
-    return pure_hmac(key, msg)
-  end
+-- Lua instructions to hash n bytes, for task cost accounting: the pure-Lua
+-- SHA-512 costs about 44 per byte plus 6,000 per call (measured); the native
+-- one runs in C and costs a handful.
+function M.cost(n)
+  if M.native then return 50 end
+  return 44 * n + 6000
+end
+
+function M.hmac_cost(n)
+  if M.native then return 50 end
+  return 2 * M.cost(n + 256)
 end
 
 return M
@@ -1264,6 +1354,9 @@ __modules["crypto.aead"] = function(require) -- src/crypto/aead.lua
 --   aead.seal(key, nonce12, plaintext, aad)  -> ciphertext .. 16-byte tag
 --   aead.open(key, nonce12, sealed, aad)     -> plaintext, or nil if the tag
 --                                               does not verify
+--   aead.seal_task, aead.open_task           the same as resumable tasks
+--                                               (open's result is false on
+--                                               a bad tag)
 --   aead.label_nonce("PS-Msg05")             -> "\0\0\0\0PS-Msg05"
 --       pairing messages (pyatv Chacha20Cipher8byteNonce)
 --   aead.counter_nonce(n)                    -> 8-byte little-endian n, then
@@ -1273,7 +1366,7 @@ __modules["crypto.aead"] = function(require) -- src/crypto/aead.lua
 local plc_aead = require("vendor.plc.aead_chacha_poly")
 local chacha20 = require("vendor.plc.chacha20")
 local poly1305 = require("vendor.plc.poly1305")
-local sched = require("sched")
+local task = require("task")
 
 local M = {}
 
@@ -1281,41 +1374,44 @@ local TAG_LEN = 16
 
 local function pad16(s) return ("\0"):rep((16 - #s % 16) % 16) end
 
--- Work in 1 KB chunks so large frames (an app list is ~3.5 KB) are split
--- across scheduler slices. Costs are Lua instructions, measured.
-local CHUNK = 1024
-local CHACHA_COST = 70 * CHUNK + 200
-local POLY_COST = 8 * CHUNK + 100
+-- Work in 512-byte chunks so large frames (an app list is ~3.5 KB) are
+-- split across task units. Costs are Lua instructions, measured.
+local CHUNK = 512
+local CHACHA_COST = 70 * CHUNK + 300
+local POLY_COST = 8 * CHUNK + 200
 
--- ChaCha20 keystream XOR from block counter 1, chunk by chunk.
-local function xor_stream(key, nonce, data)
+-- Task: ChaCha20 keystream XOR from block counter 1, chunk by chunk.
+local function xor_task(key, nonce, data)
   local out = {}
-  for pos = 1, #data, CHUNK do
-    sched.tick(CHACHA_COST)
-    out[#out + 1] = chacha20.encrypt(key, 1 + (pos - 1) // 64, nonce, data:sub(pos, pos + CHUNK - 1))
-  end
-  return table.concat(out)
+  local n = (#data + CHUNK - 1) // CHUNK
+  return task.seq({
+    function()
+      return task.loop(n, function(c)
+        local pos = (c - 1) * CHUNK + 1
+        out[c] = chacha20.encrypt(key, 1 + (pos - 1) // 64, nonce, data:sub(pos, pos + CHUNK - 1))
+      end, CHACHA_COST)
+    end,
+    function() return table.concat(out) end,
+  })
 end
 
--- Poly1305 tag over aad and ciphertext (RFC 8439 section 2.8).
-local function tag_of(key, nonce, aad, ct)
-  local otk = plc_aead.poly_keygen(key, nonce)
+-- Task: Poly1305 tag over aad and ciphertext (RFC 8439 section 2.8).
+local function tag_task(key, nonce, aad, ct)
   local mac_data = aad .. pad16(aad) .. ct .. pad16(ct)
     .. string.pack("<I8", #aad) .. string.pack("<I8", #ct)
-  local st = poly1305.init(otk)
-  -- update() needs 16-byte multiples except for the last piece; CHUNK is one.
-  for pos = 1, #mac_data, CHUNK do
-    sched.tick(POLY_COST)
-    poly1305.update(st, mac_data:sub(pos, pos + CHUNK - 1))
-  end
-  return poly1305.finish(st)
-end
-
-function M.seal(key, nonce, plaintext, aad)
-  assert(#key == 32, "aead: key must be 32 bytes")
-  assert(#nonce == 12, "aead: nonce must be 12 bytes")
-  local ct = xor_stream(key, nonce, plaintext)
-  return ct .. tag_of(key, nonce, aad or "", ct)
+  local st
+  local n = (#mac_data + CHUNK - 1) // CHUNK
+  return task.seq({
+    { function() st = poly1305.init(plc_aead.poly_keygen(key, nonce)) end, 3000 },
+    function()
+      -- update() needs 16-byte multiples except for the last piece.
+      return task.loop(n, function(c)
+        local pos = (c - 1) * CHUNK + 1
+        poly1305.update(st, mac_data:sub(pos, pos + CHUNK - 1))
+      end, POLY_COST)
+    end,
+    { function() return poly1305.finish(st) end, 500 },
+  })
 end
 
 -- Compare without returning early, so timing does not reveal where a
@@ -1327,14 +1423,46 @@ local function equal(a, b)
   return diff == 0
 end
 
-function M.open(key, nonce, sealed, aad)
+local function check(key, nonce)
   assert(#key == 32, "aead: key must be 32 bytes")
   assert(#nonce == 12, "aead: nonce must be 12 bytes")
-  if #sealed < TAG_LEN then return nil end
+end
+
+function M.seal_task(key, nonce, plaintext, aad)
+  check(key, nonce)
+  local ct
+  return task.seq({
+    function() return xor_task(key, nonce, plaintext) end,
+    function(result)
+      ct = result
+      return tag_task(key, nonce, aad or "", ct)
+    end,
+    function(tag) return ct .. tag end,
+  })
+end
+
+-- Result: the plaintext, or false if the tag does not verify.
+function M.open_task(key, nonce, sealed, aad)
+  check(key, nonce)
+  if #sealed < TAG_LEN then return task.value(false) end
   local ct, tag = sealed:sub(1, -TAG_LEN - 1), sealed:sub(-TAG_LEN)
-  -- Compare tags here rather than calling plc's decrypt, which uses ==.
-  if not equal(tag_of(key, nonce, aad or "", ct), tag) then return nil end
-  return xor_stream(key, nonce, ct)
+  return task.seq({
+    -- Check the tag (computed here rather than with plc's decrypt, which
+    -- compares tags with ==) before decrypting anything.
+    function() return tag_task(key, nonce, aad or "", ct) end,
+    function(expected)
+      if not equal(expected, tag) then return false end
+      return xor_task(key, nonce, ct)
+    end,
+  })
+end
+
+function M.seal(key, nonce, plaintext, aad)
+  return task.sync(M.seal_task(key, nonce, plaintext, aad))
+end
+
+function M.open(key, nonce, sealed, aad)
+  return task.sync(M.open_task(key, nonce, sealed, aad)) or nil
 end
 
 function M.label_nonce(label)
@@ -1352,26 +1480,28 @@ end
 
 __modules["crypto.x25519"] = function(require) -- src/crypto/x25519.lua
 -- X25519 key agreement (RFC 7748), on crypto/fe25519. Keys are 32-byte
--- strings; private keys are clamped internally. Ticks the scheduler once per
--- ladder step, so it runs in slices inside a coroutine on the Q-SYS Core.
+-- strings; private keys are clamped internally.
 --
---   x25519.public_key(private)       -> 32 bytes
---   x25519.shared(private, peer_pub) -> 32 bytes
+--   x25519.public_key(private)            -> 32 bytes
+--   x25519.shared(private, peer_public)   -> 32 bytes
+--   x25519.public_key_task(private), x25519.shared_task(private, peer_public)
+--       the same as resumable tasks (see task.lua) for the Q-SYS Core
 
 local fe = require("crypto.fe25519")
-local sched = require("sched")
+local task = require("task")
 
 local M = {}
 
 local mul, sq, add, sub, cswap = fe.mul, fe.sq, fe.add, fe.sub, fe.cswap
--- Per ladder step: 5 multiplies, 4 squares, 8 adds/subs, 1 small multiply,
+
+-- Per ladder step: 5 multiplies, 4 squares, 9 adds/subs, 1 small multiply,
 -- 2 swaps, plus bit handling.
-local STEP_COST = 5 * fe.MUL_COST + 4 * fe.SQ_COST + 9 * fe.ADD_COST + 2 * fe.CSWAP_COST + 100
+local STEP_COST = 5 * fe.MUL_COST + 4 * fe.SQ_COST + 9 * fe.ADD_COST + 2 * fe.CSWAP_COST + 200
 
 local BASE = "\9" .. ("\0"):rep(31)
 
--- RFC 7748 section 5 Montgomery ladder.
-local function scalarmult(k, u)
+-- RFC 7748 section 5 Montgomery ladder, one task unit per bit.
+local function scalarmult_task(k, u)
   assert(#k == 32, "x25519: private key must be 32 bytes")
   assert(#u == 32, "x25519: public key must be 32 bytes")
   local kb = { k:byte(1, 32) }
@@ -1385,7 +1515,8 @@ local function scalarmult(k, u)
     fe.new(), fe.new(), fe.new(), fe.new(), fe.new()
   local swap = 0
 
-  for t = 254, 0, -1 do
+  local function ladder_step(i)
+    local t = 255 - i -- bits 254 down to 0
     local bit = (kb[(t >> 3) + 1] >> (t & 7)) & 1
     swap = swap ~ bit
     cswap(x2, x3, swap)
@@ -1401,24 +1532,25 @@ local function scalarmult(k, u)
     sub(z3, da, cb); sq(z3, z3); mul(z3, z3, x1)
     mul(x2, aa, bb)
     fe.mul_small(z2, e, 121665); add(z2, z2, aa); mul(z2, z2, e)
-
-    sched.tick(STEP_COST)
   end
-  cswap(x2, x3, swap)
-  cswap(z2, z3, swap)
 
-  fe.invert(z2, z2)
-  mul(x2, x2, z2)
-  return fe.tobytes(x2)
+  return task.seq({
+    function() return task.loop(255, ladder_step, STEP_COST) end,
+    { function()
+        cswap(x2, x3, swap)
+        cswap(z2, z3, swap)
+        fe.invert(z2, z2)
+        mul(x2, x2, z2)
+        return fe.tobytes(x2)
+      end, fe.INVERT_COST + fe.TOBYTES_COST + 1000 },
+  })
 end
 
-function M.public_key(private)
-  return scalarmult(private, BASE)
-end
+function M.public_key_task(private) return scalarmult_task(private, BASE) end
+function M.shared_task(private, peer_public) return scalarmult_task(private, peer_public) end
 
-function M.shared(private, peer_public)
-  return scalarmult(private, peer_public)
-end
+function M.public_key(private) return task.sync(M.public_key_task(private)) end
+function M.shared(private, peer_public) return task.sync(M.shared_task(private, peer_public)) end
 
 return M
 
@@ -1432,10 +1564,12 @@ __modules["crypto.ed25519"] = function(require) -- src/crypto/ed25519.lua
 --   ed25519.public_key(seed32)            -> 32-byte public key
 --   ed25519.sign(seed32, msg)             -> 64-byte signature
 --   ed25519.verify(public32, msg, sig64)  -> boolean
+--   ed25519.public_key_task, ed25519.sign_task, ed25519.verify_task
+--       the same as resumable tasks (see task.lua) for the Q-SYS Core
 
 local sha512 = require("crypto.sha512")
 local fe = require("crypto.fe25519")
-local sched = require("sched")
+local task = require("task")
 
 local function unhex(h)
   return (h:gsub("..", function(b) return string.char(tonumber(b, 16)) end))
@@ -1454,6 +1588,13 @@ local A, Z, M, S = fe.add, fe.sub, fe.mul, fe.sq
 
 -- Instructions per point addition: 9 multiplies, 8 adds/subs, temporaries.
 local ADD_COST = 9 * fe.MUL_COST + 8 * fe.ADD_COST + 200
+-- Per scalar-multiplication bit: two additions and two 4-coordinate swaps.
+local BIT_COST = 2 * ADD_COST + 8 * fe.CSWAP_COST + 100
+-- Encoding a point: one inversion, two multiplies, one tobytes.
+local PACK_COST = fe.INVERT_COST + 2 * fe.MUL_COST + 2 * fe.TOBYTES_COST + 500
+-- reduce() of a 64-byte hash, and the sign step's 32x32 product plus modL.
+local REDUCE_COST = 25000
+local SIGN_S_COST = 45000
 -- Group order L, little-endian bytes.
 local L = {0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2,
            0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10}
@@ -1500,23 +1641,24 @@ local function pack(p)
   return r:sub(1, 31) .. string.char(r:byte(32) ~ (par25519(tx) << 7))
 end
 
--- p = s * q, where s is a 32-byte little-endian scalar (byte table).
-local function scalarmult(p, q, s)
+-- Task: p = s * q, where s is a 32-byte little-endian scalar (byte table).
+-- One task unit per bit.
+local function scalarmult_task(p, q, s)
   set25519(p[1], gf0); set25519(p[2], gf1); set25519(p[3], gf1); set25519(p[4], gf0)
-  for i = 255, 0, -1 do
+  return task.loop(256, function(n)
+    local i = 256 - n -- bits 255 down to 0
     local b = (s[(i >> 3) + 1] >> (i & 7)) & 1
     cswap(p, q, b)
     add(q, p)
     add(p, p)
     cswap(p, q, b)
-    sched.tick(2 * ADD_COST + 8 * fe.CSWAP_COST)
-  end
+  end, BIT_COST)
 end
 
-local function scalarbase(p, s)
+local function scalarbase_task(p, s)
   local q = {gf(), gf(), gf(), gf()}
   set25519(q[1], X); set25519(q[2], Y); set25519(q[3], gf1); M(q[4], X, Y)
-  scalarmult(p, q, s)
+  return scalarmult_task(p, q, s)
 end
 
 local function point() return {gf(), gf(), gf(), gf()} end
@@ -1567,31 +1709,43 @@ end
 
 local ed25519 = {}
 
-function ed25519.public_key(seed)
-  local d = expand(seed)
-  local p = point()
-  scalarbase(p, d)
-  return pack(p)
+local HASH = function(n) return sha512.cost(n) end
+
+function ed25519.public_key_task(seed)
+  local d, p = nil, point()
+  return task.seq({
+    { function() d = expand(seed) end, HASH(32) + 500 },
+    function() return scalarbase_task(p, d) end,
+    { function() return pack(p) end, PACK_COST },
+  })
 end
 
-function ed25519.sign(seed, msg)
-  local d = expand(seed)
-  local pk = ed25519.public_key(seed)
-  local prefix = string_of({table.unpack(d, 33, 64)}, 32)
-  local r = reduce(sha512.digest(prefix .. msg))
+function ed25519.sign_task(seed, msg)
+  local d, pk, r, Rs
   local p = point()
-  scalarbase(p, r)
-  local Rs = pack(p)
-  local h = reduce(sha512.digest(Rs .. pk .. msg))
-  local x = {}
-  for i = 1, 64 do x[i] = 0 end
-  for i = 1, 32 do x[i] = r[i] end
-  for i = 1, 32 do
-    for j = 1, 32 do x[i + j - 1] = x[i + j - 1] + h[i] * d[j] end
-  end
-  local s = {}
-  modL(s, x)
-  return Rs .. string_of(s, 32)
+  return task.seq({
+    { function() d = expand(seed) end, HASH(32) + 500 },
+    function() return ed25519.public_key_task(seed) end,
+    { function(public)
+        pk = public
+        local prefix = string_of({table.unpack(d, 33, 64)}, 32)
+        r = reduce(sha512.digest(prefix .. msg))
+      end, HASH(32 + #msg) + REDUCE_COST },
+    function() return scalarbase_task(p, r) end,
+    { function() Rs = pack(p) end, PACK_COST },
+    { function()
+        local h = reduce(sha512.digest(Rs .. pk .. msg))
+        local x = {}
+        for i = 1, 64 do x[i] = 0 end
+        for i = 1, 32 do x[i] = r[i] end
+        for i = 1, 32 do
+          for j = 1, 32 do x[i + j - 1] = x[i + j - 1] + h[i] * d[j] end
+        end
+        local sc = {}
+        modL(sc, x)
+        return Rs .. string_of(sc, 32)
+      end, HASH(64 + #msg) + REDUCE_COST + SIGN_S_COST },
+  })
 end
 
 -- Decode a public key into -A (TweetNaCl unpackneg). Returns nil if invalid.
@@ -1633,22 +1787,40 @@ local function scalar_is_canonical(s)
   return false -- equal to L
 end
 
-function ed25519.verify(public, msg, sig)
+function ed25519.verify_task(public, msg, sig)
   if type(sig) ~= "string" or #sig ~= 64 or type(public) ~= "string" or #public ~= 32 then
-    return false
+    return task.value(false)
   end
   local Rs, Ss = sig:sub(1, 32), sig:sub(33, 64)
-  if not scalar_is_canonical(Ss) then return false end
-  local q = unpackneg(public)
-  if not q then return false end
-  local h = reduce(sha512.digest(Rs .. public .. msg))
-  local p = point()
-  scalarmult(p, q, h)
-  local sb = point()
-  scalarbase(sb, bytes_of(Ss))
-  add(p, sb)
-  return pack(p) == Rs
+  if not scalar_is_canonical(Ss) then return task.value(false) end
+  local q, h
+  local p, sb = point(), point()
+  local invalid = false
+  return task.seq({
+    { function()
+        q = unpackneg(public)
+        if not q then invalid = true; return end
+        h = reduce(sha512.digest(Rs .. public .. msg))
+      end, fe.POW22523_COST + 20 * fe.MUL_COST + 6 * fe.TOBYTES_COST + HASH(64 + #msg) + REDUCE_COST },
+    function()
+      if invalid then return end
+      return scalarmult_task(p, q, h)
+    end,
+    function()
+      if invalid then return end
+      return scalarbase_task(sb, bytes_of(Ss))
+    end,
+    { function()
+        if invalid then return false end
+        add(p, sb)
+        return pack(p) == Rs
+      end, ADD_COST + PACK_COST },
+  })
 end
+
+function ed25519.public_key(seed) return task.sync(ed25519.public_key_task(seed)) end
+function ed25519.sign(seed, msg) return task.sync(ed25519.sign_task(seed, msg)) end
+function ed25519.verify(public, msg, sig) return task.sync(ed25519.verify_task(public, msg, sig)) end
 
 return ed25519
 
@@ -1662,8 +1834,9 @@ __modules["crypto.bigint"] = function(require) -- src/crypto/bigint.lua
 -- Montgomery inner step t + a*b + m*n + carry stays under 2^62, inside Lua's
 -- signed 64-bit integers.
 --
--- Montgomery multiplication ticks the scheduler once per row, so SRP runs in
--- slices inside a coroutine on the Q-SYS Core (see sched.lua).
+-- The Montgomery operations also come as resumable tasks (see task.lua) that
+-- do one row of a multiplication per unit, so SRP fits the Q-SYS Core's
+-- per-callback instruction cap.
 --
 -- Only what SRP needs is here: byte conversion, add, sub, compare, plain
 -- multiply, and Montgomery modular multiply/exponentiate. There is no
@@ -1674,11 +1847,11 @@ __modules["crypto.bigint"] = function(require) -- src/crypto/bigint.lua
 --   bigint.add(a, b)  bigint.sub(a, b) (a >= b)  bigint.mul(a, b)
 --   local ctx = bigint.mont(N_bytes)          (N odd)
 --   ctx:modmul(a, b)                -> a*b mod N        (a, b < N)
---   ctx:modpow(base, exp, step)     -> base^exp mod N   (base < N)
---     step, if given, is called every 32 modular multiplications so a
---     caller can yield (e.g. from a coroutine on the Q-SYS Core).
+--   ctx:modpow(base, exp)           -> base^exp mod N   (base < N)
+--   bigint.mont_task(N_bytes), ctx:modmul_task(a, b), ctx:modpow_task(base, exp)
+--       the same as tasks; .result holds the value when done
 
-local sched = require("sched")
+local task = require("task")
 
 local M = {}
 
@@ -1820,53 +1993,78 @@ local function sub_in_place(r, N, k)
   r[k + 1] = (r[k + 1] or 0) - borrow
 end
 
--- Lua VM instructions per Montgomery row, per limb (measured), for ticking.
+-- Lua VM instructions per Montgomery row, per limb (measured), for tasks.
 local ROW_COST_PER_LIMB = 16
 
--- Montgomery product a*b*R^-1 mod N (CIOS with the multiply and reduce
--- loops fused), with R = 2^(30k). a, b are k-limb arrays < N. Returns a new
--- k-limb array < N.
-function Mont:mul(a, b)
-  local N, k, n0 = self.N, self.k, self.n0
-  local tick, row_cost = sched.tick, self.row_cost
-  local t = {}
-  for i = 1, k + 1 do t[i] = 0 end
-  local N1, b1 = N[1], b[1]
-  for i = 1, k do
-    local ai = a[i]
-    local s = t[1] + ai * b1
-    local m = ((s & MASK) * n0) & MASK
-    local C = (s + m * N1) >> BITS
-    for j = 2, k do
-      s = t[j] + ai * b[j] + m * N[j] + C
-      t[j - 1] = s & MASK
-      C = s >> BITS
-    end
-    s = t[k + 1] + C
-    t[k] = s & MASK
-    t[k + 1] = s >> BITS
-    tick(row_cost)
+-- One row of a Montgomery product (CIOS with the multiply and reduce loops
+-- fused): t = (t + a[i] * b + m * N) / 2^30. t has k + 1 limbs.
+local function mont_row(t, ai, b, N, k, n0)
+  local s = t[1] + ai * b[1]
+  local m = ((s & MASK) * n0) & MASK
+  local C = (s + m * N[1]) >> BITS
+  for j = 2, k do
+    s = t[j] + ai * b[j] + m * N[j] + C
+    t[j - 1] = s & MASK
+    C = s >> BITS
   end
+  s = t[k + 1] + C
+  t[k] = s & MASK
+  t[k + 1] = s >> BITS
+end
+
+local function mont_finish(t, N, k)
   if geq(t, N, k) then sub_in_place(t, N, k) end
   t[k + 1] = nil
   return t
 end
 
-function M.mont(N_bytes)
+-- Montgomery product a*b*R^-1 mod N, with R = 2^(30k). a, b are k-limb
+-- arrays < N. Returns a new k-limb array < N.
+function Mont:mul(a, b)
+  local N, k, n0 = self.N, self.k, self.n0
+  local t = {}
+  for i = 1, k + 1 do t[i] = 0 end
+  for i = 1, k do mont_row(t, a[i], b, N, k, n0) end
+  return mont_finish(t, N, k)
+end
+
+-- The same as a task: one row per unit.
+function Mont:mul_task(a, b)
+  local N, k, n0 = self.N, self.k, self.n0
+  local t = {}
+  for i = 1, k + 1 do t[i] = 0 end
+  local i = 1
+  local row_cost = self.row_cost
+  local tk
+  tk = task.new(function(_, budget)
+    local used = 0
+    while i <= k do
+      if used > 0 and used + row_cost > budget then return used, false end
+      mont_row(t, a[i], b, N, k, n0)
+      used = used + row_cost
+      i = i + 1
+    end
+    tk.result = mont_finish(t, N, k)
+    return used + 20 * k, true
+  end)
+  return tk
+end
+
+-- Context setup: n0 = -N^-1 mod 2^30, and R^2 mod N by 2 * 30k doublings of
+-- 1 with conditional subtraction (no general division needed).
+function M.mont_task(N_bytes)
   local N = M.from_bytes(N_bytes)
   if N[1] & 1 == 0 then error("bigint: modulus must be odd") end
   local k = #N
   local ctx = setmetatable({N = N, k = k, row_cost = ROW_COST_PER_LIMB * k}, Mont)
 
-  -- n0 = -N^-1 mod 2^30, by Newton iteration (each step doubles the
-  -- number of correct low bits).
+  -- Newton iteration: each step doubles the number of correct low bits.
   local inv = 1
   for _ = 1, 5 do inv = (inv * (2 - N[1] * inv)) & MASK end
   ctx.n0 = (-inv) & MASK
 
-  -- R^2 mod N by repeated doubling of 1 with conditional subtraction.
   local r = fixed({1}, k)
-  for _ = 1, 2 * BITS * k do
+  local function double()
     local carry = 0
     for i = 1, k do
       local s = (r[i] << 1) | carry
@@ -1876,36 +2074,69 @@ function M.mont(N_bytes)
     r[k + 1] = carry
     if geq(r, N, k) then sub_in_place(r, N, k) end
     r[k + 1] = nil
-    sched.tick(12 * k)
   end
-  ctx.R2 = r
-  ctx.one = fixed({1}, k)
-  return ctx
+  return task.seq({
+    function() return task.loop(2 * BITS * k, double, 16 * k) end,
+    function()
+      ctx.R2 = r
+      ctx.one = fixed({1}, k)
+      return ctx
+    end,
+  })
 end
 
-function Mont:modmul(a, b)
-  local k = self.k
-  local ab = self:mul(fixed(a, k), fixed(b, k)) -- a*b*R^-1
-  return normalize(self:mul(ab, self.R2))       -- a*b
+function M.mont(N_bytes) return task.sync(M.mont_task(N_bytes)) end
+
+-- Runs a list of operations on named slots: {"mul", dst, a, b} is a
+-- Montgomery product (as a row-by-row task), {"copy", dst, src} a copy.
+local function ops_task(ctx, slots, ops)
+  local i, current = 1, nil
+  return task.new(function(_, budget)
+    local used = 0
+    while i <= #ops do
+      local op = ops[i]
+      if op[1] == "copy" then
+        slots[op[2]] = slots[op[3]]
+        used = used + 10
+        i = i + 1
+      else
+        current = current or ctx:mul_task(slots[op[3]], slots[op[4]])
+        local u, done = current:run(budget - used)
+        used = used + u
+        if not done then return used, false end
+        slots[op[2]] = current.result
+        current = nil
+        i = i + 1
+      end
+      if used >= budget and i <= #ops then return used, false end
+    end
+    return used, true
+  end)
 end
+
+-- a*b mod N = Mont(Mont(a, b), R^2).
+function Mont:modmul_task(a, b)
+  local slots = { a = fixed(a, self.k), b = fixed(b, self.k), R2 = self.R2 }
+  return task.seq({
+    function() return ops_task(self, slots, { { "mul", "ab", "a", "b" }, { "mul", "r", "ab", "R2" } }) end,
+    function() return normalize(slots.r) end,
+  })
+end
+
+function Mont:modmul(a, b) return task.sync(self:modmul_task(a, b)) end
 
 -- Fixed 4-bit window exponentiation: about bits + bits/4 + 15 Montgomery
 -- products instead of about 1.5 * bits for plain square-and-multiply.
-function Mont:modpow(base, exp, step)
+function Mont:modpow_task(base, exp)
   local k = self.k
-  local count = 0
-  local function mul(a, b)
-    count = count + 1
-    if step and count % 32 == 0 then step() end
-    return self:mul(a, b)
-  end
-  -- table[w] = base^w in Montgomery form, w = 0..15
-  local tbl = {}
-  tbl[0] = self:mul(self.one, self.R2)
-  tbl[1] = self:mul(fixed(base, k), self.R2)
-  for w = 2, 15 do tbl[w] = mul(tbl[w - 1], tbl[1]) end
+  local slots = { base = fixed(base, k), R2 = self.R2, one = self.one }
+  local ops = {
+    { "mul", 0, "one", "R2" },  -- 1 in Montgomery form
+    { "mul", 1, "base", "R2" }, -- base in Montgomery form
+  }
+  for w = 2, 15 do ops[#ops + 1] = { "mul", w, w - 1, 1 } end
 
-  -- 4-bit windows of the exponent, from the top; window w covers bits
+  -- 4-bit windows of the exponent from the top; window w covers bits
   -- 4w .. 4w+3 (limbs are 30 bits, so a window may span two limbs).
   local function window(w)
     local v = 0
@@ -1916,19 +2147,27 @@ function Mont:modpow(base, exp, step)
     end
     return v
   end
-  local x = nil
+  local started = false
   for w = (#exp * BITS + 3) // 4 - 1, 0, -1 do
     local v = window(w)
-    if x then
-      for _ = 1, 4 do x = mul(x, x) end
-      if v ~= 0 then x = mul(x, tbl[v]) end
+    if started then
+      for _ = 1, 4 do ops[#ops + 1] = { "mul", "x", "x", "x" } end
+      if v ~= 0 then ops[#ops + 1] = { "mul", "x", "x", v } end
     elseif v ~= 0 then
-      x = tbl[v]
+      ops[#ops + 1] = { "copy", "x", v }
+      started = true
     end
   end
-  x = x or tbl[0]
-  return normalize(self:mul(x, self.one)) -- leave Montgomery form
+  if not started then ops[#ops + 1] = { "copy", "x", 0 } end
+  ops[#ops + 1] = { "mul", "result", "x", "one" } -- leave Montgomery form
+
+  return task.seq({
+    function() return ops_task(self, slots, ops) end,
+    function() return normalize(slots.result) end,
+  })
 end
+
+function Mont:modpow(base, exp) return task.sync(self:modpow_task(base, exp)) end
 
 return M
 
@@ -1943,9 +2182,12 @@ __modules["crypto.srp"] = function(require) -- src/crypto/srp.lua
 --
 --   local c = srp.client("Pair-Setup", pin, a_bytes)  -- a: 32 random bytes
 --   c:public_key()                -> A, minimal big-endian bytes (as pyatv sends)
---   c:process(B, salt, step)      -> M1 (64 bytes), or nil, "invalid B"
+--   c:process(B, salt)            -> M1 (64 bytes), or nil, "invalid B"
 --                                    also sets c.K (64-byte session key)
 --   c:verify_server(M2)           -> true if the Apple TV's proof matches
+--   srp.client_task(...), c:process_task(B, salt)
+--       the same as resumable tasks (see task.lua) for the Q-SYS Core; the
+--       process task's result is M1, or false with c.err set
 --
 -- Values:  k  = H(N | PAD(g))           x = H(salt | H(I ":" P))
 --          u  = H(PAD(A) | PAD(B))      S = (B - k*g^x)^(a + u*x) mod N
@@ -1955,6 +2197,7 @@ __modules["crypto.srp"] = function(require) -- src/crypto/srp.lua
 
 local bigint = require("crypto.bigint")
 local sha512 = require("crypto.sha512")
+local task = require("task")
 
 local H = sha512.digest
 
@@ -1997,47 +2240,74 @@ end
 local Client = {}
 Client.__index = Client
 
-function M.client(username, password, a_bytes)
-  ctx = ctx or bigint.mont(M.N)
+function M.client_task(username, password, a_bytes)
   local self = setmetatable({}, Client)
   self.I = username
   self.P = tostring(password)
   self.a = bigint.from_bytes(a_bytes)
-  self.A = ctx:modpow(g, self.a)
-  return self
+  return task.seq({
+    function() if not ctx then return bigint.mont_task(M.N) end end,
+    function(new_ctx)
+      ctx = ctx or new_ctx
+      return ctx:modpow_task(g, self.a)
+    end,
+    function(A)
+      self.A = A
+      return self
+    end,
+  })
+end
+
+function M.client(username, password, a_bytes)
+  return task.sync(M.client_task(username, password, a_bytes))
 end
 
 function Client:public_key()
   return minimal(self.A)
 end
 
-function Client:process(B_bytes, salt, step)
+function Client:process_task(B_bytes, salt)
   local B = bigint.from_bytes(B_bytes)
   if bigint.cmp(B, {0}) == 0 or bigint.cmp(B, N) >= 0 then
-    return nil, "invalid B"
+    self.err = "invalid B"
+    return task.value(false)
   end
   local A_min, B_min = minimal(self.A), minimal(B)
+  local k, x, u, kv
+  local HASH = sha512.cost
+  return task.seq({
+    { function()
+        k = bigint.from_bytes(H(M.N .. pad(G)))
+        x = bigint.from_bytes(H(salt .. H(self.I .. ":" .. self.P)))
+        u = bigint.from_bytes(H(pad(A_min) .. pad(B_min)))
+      end, 2 * HASH(2 * N_LEN) + 2 * HASH(64) + 5000 },
+    -- v = g^x, then k * v mod N
+    function() return ctx:modpow_task(g, x) end,
+    function(v) return ctx:modmul_task(k, v) end,
+    -- S = (B - k * v)^(a + u * x) mod N
+    { function(result)
+        kv = result
+        local base
+        if bigint.cmp(B, kv) >= 0 then
+          base = bigint.sub(B, kv)
+        else
+          base = bigint.sub(bigint.add(B, N), kv)
+        end
+        return ctx:modpow_task(base, bigint.add(self.a, bigint.mul(u, x)))
+      end, 40000 },
+    { function(S)
+        self.K = H(minimal(S))
+        local hn_xor_hg = strip(xor(H(M.N), H(G)))
+        self.M1 = H(hn_xor_hg .. strip(H(self.I)) .. salt .. A_min .. B_min .. self.K)
+        return self.M1
+      end, 4 * HASH(N_LEN) + HASH(4 * N_LEN) + 10000 },
+  })
+end
 
-  local k = bigint.from_bytes(H(M.N .. pad(G)))
-  local x = bigint.from_bytes(H(salt .. H(self.I .. ":" .. self.P)))
-  local u = bigint.from_bytes(H(pad(A_min) .. pad(B_min)))
-
-  -- base = (B - k * g^x) mod N
-  local v = ctx:modpow(g, x, step)
-  local kv = ctx:modmul(k, v)
-  local base
-  if bigint.cmp(B, kv) >= 0 then
-    base = bigint.sub(B, kv)
-  else
-    base = bigint.sub(bigint.add(B, N), kv)
-  end
-
-  local S = ctx:modpow(base, bigint.add(self.a, bigint.mul(u, x)), step)
-  self.K = H(minimal(S))
-
-  local hn_xor_hg = strip(xor(H(M.N), H(G)))
-  self.M1 = H(hn_xor_hg .. strip(H(self.I)) .. salt .. A_min .. B_min .. self.K)
-  return self.M1
+function Client:process(B_bytes, salt)
+  local m1 = task.sync(self:process_task(B_bytes, salt))
+  if not m1 then return nil, self.err end
+  return m1
 end
 
 function Client:verify_server(M2)
@@ -2082,8 +2352,6 @@ __modules["codec.opack"] = function(require) -- src/codec/opack.lua
 --                     | "uuid" | "array" | "dict"
 --   opack.int(v)   -> number, for a plain or sized integer
 --   opack.pairs(d) -> iterator over a dictionary in key order
-
-local sched = require("sched")
 
 local M = {}
 
@@ -2421,10 +2689,11 @@ decode_at = function(data, pos, refs)
   error(string.format("opack: unknown tag 0x%02x", tag), 0)
 end
 
+-- Lua instructions to decode n bytes (measured on a 117-app list), for task
+-- cost accounting.
+function M.decode_cost(n) return 6 * n + 200 end
+
 function M.decode(data)
-  -- Decoding costs about 6 Lua instructions per byte (measured on a 117-app
-  -- list); reserve that from the scheduler budget first.
-  sched.tick(6 * #data + 200)
   local ok, value, pos = pcall(decode_at, data, 1, { seen = {} })
   if not ok then
     if type(value) == "string" and value:sub(1, 6) == "opack:" then return nil, value end
@@ -2489,17 +2758,19 @@ return {
 end
 
 do local require = __require -- entry: tools/core_check.lua
--- Core check: runs each primitive against a known answer, the way the
--- plugin will run it on the Q-SYS Core: inside a coroutine that yields every
--- sched.BUDGET instructions and is resumed from Timer.CallAfter.
+-- Core check v3: runs each primitive against a known answer, the way the
+-- plugin will run it on the Q-SYS Core: as a task (see src/task.lua) that
+-- does at most task.BUDGET instructions per timer callback, driven by
+-- Timer.CallAfter(f, 0). No coroutines: the Core's instruction count is per
+-- Lua thread and does not restart for a long-lived coroutine.
 --
 -- Built into dist/core-check.lua by tools/build_core_check.sh. Paste that
 -- file into a Control Script on the Core and send back the debug output.
 -- The Core's log timestamps give wall-clock time per job; the table gives
--- compute time (os.clock while running) and the number of slices.
--- Also runs under plain Lua 5.3 (no Timer: slices run back to back).
+-- callbacks and compute time (os.clock while running).
+-- Also runs under plain Lua 5.3 (no Timer: callbacks run back to back).
 
-local sched = require("sched")
+local task = require("task")
 local sha512 = require("crypto.sha512")
 local hkdf = require("crypto.hkdf")
 local aead = require("crypto.aead")
@@ -2529,62 +2800,74 @@ local key = ("k"):rep(32)
 local seed = unhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
 local srp_client
 
--- Each job runs in its own coroutine; returns a value passed to its check.
+local ed_sig = unhex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")
+local ed_pub = unhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+local big_plain = ("x"):rep(3506)
+local big_sealed
+
+-- Each job: name, make() -> task, check(result).
 local jobs = {
-  { "SHA-512 and HMAC (native: " .. tostring(sha512.native) .. ")", function()
+  { "SHA-512 and HMAC (native: " .. tostring(sha512.native) .. ")",
+    function() return task.value(true) end,
+    function()
       check("SHA-512", hex(sha512.digest("abc")):sub(1, 16) == "ddaf35a193617aba")
       check("HMAC-SHA-512", hex(sha512.hmac("Jefe", "what do ya want for nothing?")):sub(1, 16) == "164b7a7bfcf819e2")
     end },
-  { "HKDF session key", function()
-      check("HKDF", #hkdf.key("", "ClientEncrypt-main", key) == 32)
-    end },
-  { "AEAD seal + open, 64 B (key press frame)", function()
-      local sealed = aead.seal(key, aead.counter_nonce(1), ("p"):rep(64), "\8\0\0\80")
-      check("AEAD 64 B", aead.open(key, aead.counter_nonce(1), sealed, "\8\0\0\80") == ("p"):rep(64))
-    end },
-  { "AEAD seal + open, 3.5 KB (app list frame)", function()
-      local plain = ("x"):rep(3506)
-      local sealed = aead.seal(key, aead.counter_nonce(2), plain, "\8\0\13\194")
-      check("AEAD 3.5 KB", aead.open(key, aead.counter_nonce(2), sealed, "\8\0\13\194") == plain)
-      check("AEAD rejects tampering", aead.open(key, aead.counter_nonce(3), sealed, "\8\0\13\194") == nil)
-    end },
-  { "X25519 public key + shared secret", function()
-      local a, b = ("a"):rep(32), ("b"):rep(32)
-      check("X25519 agreement", x25519.shared(a, x25519.public_key(b)) ~= nil)
-      check("X25519 RFC 7748 6.1", hex(x25519.public_key(unhex(
-        "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"))):sub(1, 16) == "8520f0098930a754")
-    end },
-  { "Ed25519 sign", function()
-      check("Ed25519 sign (RFC 8032 test 1)", hex(ed25519.sign(seed, "")):sub(1, 16) == "e5564300c360ac72")
-    end },
-  { "Ed25519 verify", function()
-      local sig = unhex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")
-      local pub = unhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
-      check("Ed25519 verify", ed25519.verify(pub, "", sig) == true)
-    end },
-  { "SRP client setup (A = g^a)", function()
-      srp_client = srp.client("Pair-Setup", srp_v.pin, unhex(srp_v.a))
-      check("SRP A matches srptools", srp_client:public_key() == unhex(srp_v.A))
-    end },
-  { "SRP process (S, K, M1)", function()
-      check("SRP M1 matches srptools", srp_client:process(unhex(srp_v.B), unhex(srp_v.salt)) == unhex(srp_v.M1))
+  { "HKDF session key",
+    function() return task.value(hkdf.key("", "ClientEncrypt-main", key)) end,
+    function(k) check("HKDF", #k == 32) end },
+  { "AEAD seal, 64 B (key press frame)",
+    function() return aead.seal_task(key, aead.counter_nonce(1), ("p"):rep(64), "\8\0\0\80") end,
+    function(sealed) check("AEAD 64 B", aead.open(key, aead.counter_nonce(1), sealed, "\8\0\0\80") == ("p"):rep(64)) end },
+  { "AEAD seal, 3.5 KB (app list frame)",
+    function() return aead.seal_task(key, aead.counter_nonce(2), big_plain, "\8\0\13\194") end,
+    function(sealed) big_sealed = sealed; check("AEAD seal 3.5 KB", #sealed == 3506 + 16) end },
+  { "AEAD open, 3.5 KB (app list frame)",
+    function() return aead.open_task(key, aead.counter_nonce(2), big_sealed, "\8\0\13\194") end,
+    function(plain) check("AEAD open 3.5 KB", plain == big_plain) end },
+  { "X25519 public key",
+    function() return x25519.public_key_task(unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")) end,
+    function(pub) check("X25519 RFC 7748 6.1", hex(pub):sub(1, 16) == "8520f0098930a754") end },
+  { "X25519 shared secret",
+    function()
+      return x25519.shared_task(unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"),
+        unhex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"))
+    end,
+    function(sh) check("X25519 RFC 7748 6.1 shared secret", hex(sh):sub(1, 16) == "4a5d9d5ba4ce2de1") end },
+  { "Ed25519 sign",
+    function() return ed25519.sign_task(seed, "") end,
+    function(sig) check("Ed25519 sign (RFC 8032 test 1)", sig == ed_sig) end },
+  { "Ed25519 verify",
+    function() return ed25519.verify_task(ed_pub, "", ed_sig) end,
+    function(ok) check("Ed25519 verify", ok == true) end },
+  { "SRP client setup (A = g^a)",
+    function() return srp.client_task("Pair-Setup", srp_v.pin, unhex(srp_v.a)) end,
+    function(c) srp_client = c; check("SRP A matches srptools", c:public_key() == unhex(srp_v.A)) end },
+  { "SRP process (S, K, M1)",
+    function() return srp_client:process_task(unhex(srp_v.B), unhex(srp_v.salt)) end,
+    function(m1)
+      check("SRP M1 matches srptools", m1 == unhex(srp_v.M1))
       check("SRP M2 verifies", srp_client:verify_server(unhex(srp_v.M2)))
     end },
-  { "OPACK decode _hidC", function()
-      local msg = opack.decode(unhex(opack_v.packed))
-      check("OPACK _hidC", msg._i == "_hidC" and opack.encode(msg) == unhex(opack_v.packed_norefs))
-    end },
+  { "OPACK decode _hidC",
+    function() return task.value(opack.decode(unhex(opack_v.packed))) end,
+    function(msg) check("OPACK _hidC", msg._i == "_hidC" and opack.encode(msg) == unhex(opack_v.packed_norefs)) end },
 }
 
-local job_index, co, slices, compute, started = 0, nil, 0, 0, nil
+local job_index, current, callbacks, compute = 0, nil, 0, 0
 
 local function finish()
   print("")
-  print("| Job | Slices | Compute ms (os.clock) |")
+  print("| Job | Timer callbacks | Compute ms (os.clock) |")
   print("| --- | ---: | ---: |")
   for _, r in ipairs(rows) do print(r) end
   print(string.format("\n%s: %d check(s) failed. Wall time per job: compare the START/END log timestamps.",
     failures == 0 and "DONE" or "PROBLEMS", failures))
+end
+
+local function later(fn)
+  if Timer and Timer.CallAfter then return Timer.CallAfter(fn, 0) end
+  return fn()
 end
 
 local step
@@ -2594,32 +2877,41 @@ local function next_job()
   local job = jobs[job_index]
   if not job then return finish() end
   print("START " .. job[1])
-  co = coroutine.create(job[2])
-  slices, compute = 0, 0
-  return step()
-end
-
-step = function()
-  sched.reset()
-  local t0 = clock()
-  local ok, err = coroutine.resume(co)
-  compute = compute + (clock() - t0)
-  slices = slices + 1
+  callbacks, compute = 0, 0
+  local ok, t = pcall(job[2])
   if not ok then
     failures = failures + 1
-    print("ERROR " .. tostring(err))
+    print("ERROR " .. tostring(t))
+    print("END   " .. job[1])
+    return later(next_job)
   end
-  if not ok or coroutine.status(co) == "dead" then
-    print("END   " .. jobs[job_index][1])
-    rows[#rows + 1] = string.format("| %s | %d | %.1f |", jobs[job_index][1], slices, compute * 1000)
-    if Timer and Timer.CallAfter then return Timer.CallAfter(next_job, 0) end
-    return next_job()
-  end
-  if Timer and Timer.CallAfter then return Timer.CallAfter(step, 0) end
-  return step()
+  current = t
+  return later(step)
 end
 
-print(string.format("Apple TV plugin core check v2: %s, slice budget %d instructions", _VERSION, sched.BUDGET))
+-- One timer callback: run the current task for one budget.
+step = function()
+  local job = jobs[job_index]
+  local t0 = clock()
+  local ok, used_or_err, done = pcall(function() return current:run(task.BUDGET) end)
+  compute = compute + (clock() - t0)
+  callbacks = callbacks + 1
+  if not ok then
+    failures = failures + 1
+    print("ERROR " .. tostring(used_or_err))
+  elseif done then
+    local ok2, err = pcall(job[3], current.result)
+    if not ok2 then failures = failures + 1; print("ERROR " .. tostring(err)) end
+  end
+  if not ok or done then
+    print("END   " .. job[1])
+    rows[#rows + 1] = string.format("| %s | %d | %.1f |", job[1], callbacks, compute * 1000)
+    return later(next_job)
+  end
+  return later(step)
+end
+
+print(string.format("Apple TV plugin core check v3: %s, %d instructions per callback", _VERSION, task.BUDGET))
 next_job()
 
 end

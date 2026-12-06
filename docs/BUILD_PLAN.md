@@ -204,22 +204,28 @@ Once pair-verify succeeds, every frame is an encrypted OPACK message, and remote
 
 ## Core execution cap
 
-Measured Dec 6, 2026 on a Core Nano with `tools/core_probe.lua`. A script that runs about **200,000 Lua VM instructions** without returning to the event loop is stopped with "Max execution limits exceeded". The cap counts instructions, not time: a light loop and a heavy loop both stopped near 200,000 instructions, after 4.7 ms and 12.8 ms. The count restarts on every Timer callback, including a coroutine resumed from one. The error can be caught by `pcall` and `coroutine.resume`.
+Measured Dec 6, 2026 on a Core Nano with `tools/core_probe.lua`, `tools/core_probe2.lua` and the v2 Core check:
 
-So every long computation runs in a coroutine that yields through `sched.tick` (`src/sched.lua`) before a slice reaches 100,000 instructions, and is resumed with `Timer.CallAfter(resume, 0)`. Hot loops report their measured cost per unit of work. `t.capped` in the tests enforces a simulated 200,000-instruction cap and checks that no slice goes over 150,000.
+- A Lua thread is stopped with "Max execution limits exceeded" after about **200,000 Lua VM instructions**. It counts instructions, not time: a light loop and a heavy loop both stopped near 200,000, after 4.7 ms and 12.8 ms.
+- The hook is installed from C (`debug.gethook()` reports "external hook"), so a script cannot read it or apply it elsewhere.
+- The main thread gets a fresh count for each timer callback. A coroutine inherits the hook when it is created, and its count is **not** restarted between resumes: a long-lived coroutine dies once it passes about 200,000 instructions in total. The v2 Core check, which sliced work inside coroutines, failed this way.
+- `Timer.CallAfter(f, 0)` comes back almost at once: 100 round trips took about 1 ms of wall time.
+- The error can be caught with `pcall`.
 
-To fit the cap at a usable speed, the field arithmetic for X25519 and Ed25519 was rewritten in ref10's radix-2^25.5 form with an unrolled, generated multiply (`tools/gen_fe25519.py`). That is about 10× fewer instructions than the TweetNaCl 16-limb form. The SRP big integers moved to 30-bit limbs with a fused Montgomery loop, about 2.3× fewer.
+So long computations are written as **tasks** (`src/task.lua`): objects that keep their own state and do at most 100,000 instructions per `run(budget)` call, driven by `Timer.CallAfter(f, 0)` with no coroutines. Each unit of work declares its cost, measured with a count hook on a PC (the Core runs the same Lua 5.3 bytecode). The synchronous functions (`x25519.shared` and so on) are wrappers that run a task to completion; the tests check both. `t.capped` in the tests runs a task one budget at a time under a simulated 200,000-instruction cap, and `tools/sim_core.lua` runs a whole Core script under a simulation of the cap as measured, including the coroutine behaviour. It reproduces the v2 failures.
 
-| Operation | Instructions before | After | Slices of ≤100k |
+To fit the cap at a usable speed, the field arithmetic for X25519 and Ed25519 was rewritten in ref10's radix-2^25.5 form with an unrolled, generated multiply (`tools/gen_fe25519.py`), about 10× fewer instructions than the TweetNaCl 16-limb form. The SRP big integers moved to 30-bit limbs with a fused Montgomery loop, about 2.3× fewer.
+
+| Operation | Instructions before | After | Timer callbacks |
 | --- | ---: | ---: | ---: |
 | X25519 public key + shared secret | 24 M | 2.4 M | ~24 |
-| Ed25519 sign | 40 M | 5 M | ~53 |
+| Ed25519 sign | 40 M | 5 M | ~55 |
 | Ed25519 verify | 40 M | 5 M | ~53 |
-| SRP client setup + process | 876 M | 375 M | ~3,900 |
+| SRP client setup + process | 876 M | 375 M | ~4,000 |
 
-Connect therefore needs about 130 slices and pairing about 3,900. Wall time on the Core depends on how soon `Timer.CallAfter(f, 0)` resumes; `dist/core-check.lua` measures it.
+Connect therefore needs about 130 callbacks and pairing about 4,000. Because the timer round trip is so short, wall time is close to compute time.
 
-On a PC the Core was about 6–7× slower per instruction for pure-Lua work than a 2.1 GHz Xeon. The native `Crypto.Digest` and `Crypto.HMAC` work with SHA-512 on the Core.
+On the PC, the Core was about 6–7× slower per instruction for pure-Lua work than a 2.1 GHz Xeon. The native `Crypto.Digest` and `Crypto.HMAC` work with SHA-512 on the Core.
 
 ## Phase 0 capture (tvOS 27.2.1, Apple TV 4K A2737)
 
@@ -338,7 +344,8 @@ Waking from deep sleep is unreliable over IP. An existing [RTI Apple TV driver](
 - [x] Companion still pairs and works on tvOS 27.2.1 (Apple TV 4K A2737); phase 0 capture
 - [x] OPACK back-reference numbering: the Apple TV's references resolve with pyatv's decoder rules (phase 0 capture)
 - [x] `Crypto.Digest` / `Crypto.HMAC` accept SHA-512 on the Core (Core Nano, Dec 6, 2026)
-- [ ] Wall time per slice on the Core (`Timer.CallAfter(f, 0)` latency), which sets real pairing and connect times; `dist/core-check.lua` v2
+- [x] `Timer.CallAfter(f, 0)` latency on the Core: about 10 µs per round trip (core probe 2)
+- [ ] Wall time for connect and pairing on the Core, run as tasks; `dist/core-check.lua` v3
 - [ ] UdpSocket can send to the mDNS multicast address and receive the replies
 - [ ] Which folder Lua can write files to on the Core
 - [x] Licenses: plc MIT, TweetNaCl public domain, pyatv and srptools MIT (reference only). Credits in `NOTICE.md`. lua-bint is not used.

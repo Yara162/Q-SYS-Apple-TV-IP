@@ -63,13 +63,10 @@ t.test("cmp orders values", function()
   t.eq(bigint.cmp(B"01000000", B"ffffff"), 1)
 end)
 
-t.test("modpow calls step and handles exponent 0 and 1", function()
-  local calls = 0
+t.test("modpow handles exponent 0 and 1", function()
   local base = B"05"
   t.eq(bigint.to_bytes(ctx:modpow(base, B"00")), "\1")
   t.eq(bigint.to_bytes(ctx:modpow(base, B"01")), "\5")
-  ctx:modpow(base, B(("ff"):rep(32)), function() calls = calls + 1 end)
-  t.ok(calls >= 3, "step called " .. calls .. " times")
 end)
 
 t.test("modmul with small operands", function()
@@ -77,9 +74,9 @@ t.test("modmul with small operands", function()
 end)
 
 t.test("Montgomery setup and modpow fit the Core's execution cap", function()
-  local c2, s1, l1 = t.capped(bigint.mont, N)
+  local c2, s1, l1 = t.capped(bigint.mont_task(N))
   local v = vectors[13]
-  local r, s2, l2 = t.capped(function() return c2:modpow(B(v.a), B(v.b)) end)
+  local r, s2, l2 = t.capped(c2:modpow_task(B(v.a), B(v.b)))
   t.eq(hex_of(r, 384), v.r)
   t.ok(l1 < 150000 and l2 < 150000, "largest slices " .. l1 .. ", " .. l2)
 end)

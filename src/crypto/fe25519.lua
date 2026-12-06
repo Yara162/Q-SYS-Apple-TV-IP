@@ -9,10 +9,10 @@
 -- Every operation writes its result into the first argument, which may alias
 -- an input. add and sub carry their result, so any chain of operations keeps
 -- limbs small enough that products cannot overflow 64-bit integers.
--- invert and pow22523 call sched.tick, so they yield inside a coroutine.
+-- invert and pow22523 each take about 60,000 instructions, under one task
+-- budget, so they run as single task units (INVERT_COST, POW22523_COST).
 
 local mul_gen = require("crypto.fe25519_mul")
-local sched = require("sched")
 
 local M = {}
 
@@ -20,12 +20,15 @@ M.mul = mul_gen.mul
 M.sq = mul_gen.sq
 local mul, sq = mul_gen.mul, mul_gen.sq
 
--- Lua VM instructions per operation (measured with a count hook), for
--- sched.tick accounting.
+-- Lua VM instructions per operation (measured with a count hook), for task
+-- cost accounting.
 M.MUL_COST = 315
 M.SQ_COST = 220
 M.ADD_COST = 160
 M.CSWAP_COST = 126
+M.INVERT_COST = 60000
+M.POW22523_COST = 60000
+M.TOBYTES_COST = 1200
 
 local WIDTH = { 26, 25, 26, 25, 26, 25, 26, 25, 26, 25 }
 
@@ -162,13 +165,10 @@ function M.equal(f, g)
   return M.tobytes(f) == M.tobytes(g)
 end
 
--- n successive squarings of f into h, ticking the scheduler.
+-- n successive squarings of f into h.
 local function sqn(h, f, n)
   sq(h, f)
-  for _ = 2, n do
-    sq(h, h)
-    sched.tick(M.SQ_COST)
-  end
+  for _ = 2, n do sq(h, h) end
 end
 
 -- h = z^(p - 2) = 1/z  (ref10 addition chain: 254 squarings, 11 multiplies)
