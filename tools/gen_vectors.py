@@ -139,6 +139,31 @@ def gen_ed25519():
     write("ed25519", cases, "cryptography Ed25519")
 
 
+# ---------------------------------------------------------------- GF(2^255-19)
+
+P25519 = 2**255 - 19
+
+
+def gen_fe25519():
+    rng = random.Random(25519)
+    le = lambda v: (v % 2**256).to_bytes(32, "little")
+    cases = []
+    specials = [0, 1, 2, 19, P25519 - 1, P25519 - 2, 2**255 - 20, 2**254, 2**255 - 1]
+    values = specials + [rng.getrandbits(255) for _ in range(12)]
+    for i, a in enumerate(values):
+        b = values[(i * 7 + 3) % len(values)]
+        ar, br = a % P25519, b % P25519
+        cases.append({
+            "a": le(a), "b": le(b),
+            "a_canon": le(ar),
+            "mul": le(ar * br % P25519), "sq": le(ar * ar % P25519),
+            "add": le((ar + br) % P25519), "sub": le((ar - br) % P25519),
+            "inv": le(pow(ar, P25519 - 2, P25519)),
+            "pow22523": le(pow(ar, (P25519 - 5) // 8, P25519)),
+        })
+    write("fe25519", cases, "32-byte little-endian field elements; a and b may be >= p (non-canonical)")
+
+
 # ---------------------------------------------------------------- bigint
 
 N_3072 = int(constants.PRIME_3072, 16)
@@ -312,6 +337,7 @@ def main():
     gen_hkdf()
     gen_aead()
     gen_ed25519()
+    gen_fe25519()
     gen_bigint()
     gen_srp()
     gen_tlv8()

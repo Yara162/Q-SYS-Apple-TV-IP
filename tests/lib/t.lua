@@ -48,6 +48,34 @@ function t.slow_test(name, fn)
   print("skip  " .. current_file .. " :: " .. name .. " (set SLOW=1)")
 end
 
+-- Simulated Q-SYS execution cap: run fn(...) in a coroutine, failing with
+-- "Max execution limits exceeded" if any slice between yields runs more
+-- than CAP instructions (counted in steps of 1,000). Returns fn's first
+-- result, the number of slices and the largest slice in instructions.
+t.CAP = 200000
+
+function t.capped(fn, ...)
+  local sched = require("sched")
+  local args = table.pack(...)
+  local co = coroutine.create(function() return fn(table.unpack(args, 1, args.n)) end)
+  local slices, largest, count = 0, 0, 0
+  local function hook()
+    count = count + 1000
+    if count >= t.CAP then error("Max execution limits exceeded (simulated)") end
+  end
+  while true do
+    count = 0
+    sched.reset()
+    debug.sethook(co, hook, "", 1000)
+    local ok, result = coroutine.resume(co)
+    debug.sethook(co)
+    slices = slices + 1
+    if count > largest then largest = count end
+    if not ok then error(result, 2) end
+    if coroutine.status(co) == "dead" then return result, slices, largest end
+  end
+end
+
 function t.begin_file(f) current_file = f:match("([^/]+)%.lua$") or f end
 
 function t.file_error(f, err)

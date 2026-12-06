@@ -4,13 +4,16 @@
 
 - **plc (Pure Lua Crypto)** by Phil Leblanc and Pierre Chapuis, MIT license,
   https://github.com/philanc/plc (commit 9efed41). Files in `src/vendor/plc/`:
-  `sha2.lua`, `chacha20.lua`, `poly1305.lua`, `aead_chacha_poly.lua`,
-  `ec25519.lua`. License: `src/vendor/plc/LICENSE`. `ec25519.lua` itself is a
-  port of TweetNaCl.
+  `sha2.lua`, `chacha20.lua`, `poly1305.lua`, `aead_chacha_poly.lua`.
+  License: `src/vendor/plc/LICENSE`.
 - **TweetNaCl** by Daniel J. Bernstein, Bernard van Gastel, Wesley Janssen,
   Tanja Lange, Peter Schwabe and Sjaak Smetsers, public domain,
-  https://tweetnacl.cr.yp.to/. `src/crypto/ed25519.lua` is a Lua port of its
-  Ed25519 signing code.
+  https://tweetnacl.cr.yp.to/. `src/crypto/ed25519.lua` follows its Ed25519
+  signing code.
+- **ref10** (SUPERCOP) by Daniel J. Bernstein, Niels Duif, Tanja Lange, Peter
+  Schwabe and Bo-Yin Yang, public domain. `src/crypto/fe25519.lua` and the
+  generated `src/crypto/fe25519_mul.lua` use its radix-2^25.5 field
+  representation, carry chain and inversion addition chains.
 
 ## Used as a reference only (no code copied into the plugin)
 

@@ -8,7 +8,9 @@ lua5.3 tools/bundle.lua dist/core-check.lua tools/core_check.lua \
   vendor.plc.chacha20=src/vendor/plc/chacha20.lua \
   vendor.plc.poly1305=src/vendor/plc/poly1305.lua \
   vendor.plc.aead_chacha_poly=src/vendor/plc/aead_chacha_poly.lua \
-  vendor.plc.ec25519=src/vendor/plc/ec25519.lua \
+  sched=src/sched.lua \
+  crypto.fe25519_mul=src/crypto/fe25519_mul.lua \
+  crypto.fe25519=src/crypto/fe25519.lua \
   crypto.sha512=src/crypto/sha512.lua \
   crypto.hkdf=src/crypto/hkdf.lua \
   crypto.aead=src/crypto/aead.lua \

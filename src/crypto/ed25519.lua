@@ -1,5 +1,5 @@
 -- Ed25519 signatures (RFC 8032), ported from TweetNaCl's crypto_sign
--- (public domain) on top of the field arithmetic in vendor/plc/ec25519.lua.
+-- (public domain) on top of crypto/fe25519 (ref10-style field arithmetic).
 -- Structure and names follow TweetNaCl so the two can be compared.
 --
 --   ed25519.public_key(seed32)            -> 32-byte public key
@@ -7,35 +7,31 @@
 --   ed25519.verify(public32, msg, sig64)  -> boolean
 
 local sha512 = require("crypto.sha512")
-local f = require("vendor.plc.ec25519")._internal
+local fe = require("crypto.fe25519")
+local sched = require("sched")
 
-local sel25519 = f.sel25519
-local pack25519, unpack25519 = f.pack25519, f.unpack25519
-local A, Z, M, S, inv25519 = f.A, f.Z, f.M, f.S, f.inv25519
-
-local function gf(init)
-  local o = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
-  if init then for i = 1, 16 do o[i] = init[i] or 0 end end
-  return o
+local function unhex(h)
+  return (h:gsub("..", function(b) return string.char(tonumber(b, 16)) end))
 end
+local function const(h) return fe.frombytes(fe.new(), unhex(h)) end
 
-local gf0 = gf()
-local gf1 = gf({1})
-local D = gf({0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070,
-              0xe898, 0x7779, 0x4079, 0x8cc7, 0xfe73, 0x2b6f, 0x6cee, 0x5203})
-local D2 = gf({0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0,
-               0xd130, 0xeef3, 0x80f2, 0x198e, 0xfce7, 0x56df, 0xd9dc, 0x2406})
-local X = gf({0xd51a, 0x8f25, 0x2d60, 0xc956, 0xa7b2, 0x9525, 0xc760, 0x692c,
-              0xdc5c, 0xfdd6, 0xe231, 0xc0a4, 0x53fe, 0xcd6e, 0x36d3, 0x2169})
-local Y = gf({0x6658, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666,
-              0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666})
-local I = gf({0xa0b0, 0x4a0e, 0x1b27, 0xc4ee, 0xe478, 0xad2f, 0x1806, 0x2f43,
-              0xd7a7, 0x3dfb, 0x0099, 0x2b4d, 0xdf0b, 0x4fc1, 0x2480, 0x2b83})
+local gf = fe.new
+local gf0 = fe.new(0)
+local gf1 = fe.new(1)
+local D = const("a3785913ca4deb75abd841414d0a700098e879777940c78c73fe6f2bee6c0352")
+local D2 = const("59f1b226949bd6eb56b183829a14e00030d1f3eef2808e19e7fcdf56dcd90624")
+local X = const("1ad5258f602d56c9b2a7259560c72c695cdcd6fd31e2a4c0fe536ecdd3366921")
+local Y = const("5866666666666666666666666666666666666666666666666666666666666666")
+local I = const("b0a00e4a271beec478e42fad0618432fa7d7fb3d99004d2b0bdfc14f8024832b")
+local A, Z, M, S = fe.add, fe.sub, fe.mul, fe.sq
+
+-- Instructions per point addition: 9 multiplies, 8 adds/subs, temporaries.
+local ADD_COST = 9 * fe.MUL_COST + 8 * fe.ADD_COST + 200
 -- Group order L, little-endian bytes.
 local L = {0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2,
            0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10}
 
-local function set25519(r, a) for i = 1, 16 do r[i] = a[i] end end
+local function set25519(r, a) fe.copy(r, a) end
 
 local function bytes_of(s)
   local t = {}
@@ -49,29 +45,8 @@ local function string_of(t, n)
   return table.concat(c)
 end
 
-local function par25519(a)
-  local d = {}
-  pack25519(d, a)
-  return d[1] & 1
-end
-
-local function neq25519(a, b)
-  local c, d = {}, {}
-  pack25519(c, a)
-  pack25519(d, b)
-  for i = 1, 32 do if c[i] ~= d[i] then return true end end
-  return false
-end
-
-local function pow2523(o, i)
-  local c = gf()
-  set25519(c, i)
-  for a = 250, 0, -1 do
-    S(c, c)
-    if a ~= 1 then M(c, c, i) end
-  end
-  set25519(o, c)
-end
+local par25519 = fe.isnegative
+local function neq25519(a, b) return not fe.equal(a, b) end
 
 -- Point addition in extended coordinates; p = p + q.
 local function add(p, q)
@@ -85,16 +60,17 @@ local function add(p, q)
 end
 
 local function cswap(p, q, b)
-  for i = 1, 4 do sel25519(p[i], q[i], b) end
+  for i = 1, 4 do fe.cswap(p[i], q[i], b) end
 end
 
-local function pack(r, p)
+-- Encode a point: y with the sign of x in the top bit. Returns 32 bytes.
+local function pack(p)
   local tx, ty, zi = gf(), gf(), gf()
-  inv25519(zi, p[3])
+  fe.invert(zi, p[3])
   M(tx, p[1], zi)
   M(ty, p[2], zi)
-  pack25519(r, ty)
-  r[32] = r[32] ~ (par25519(tx) << 7)
+  local r = fe.tobytes(ty)
+  return r:sub(1, 31) .. string.char(r:byte(32) ~ (par25519(tx) << 7))
 end
 
 -- p = s * q, where s is a 32-byte little-endian scalar (byte table).
@@ -106,6 +82,7 @@ local function scalarmult(p, q, s)
     add(q, p)
     add(p, p)
     cswap(p, q, b)
+    sched.tick(2 * ADD_COST + 8 * fe.CSWAP_COST)
   end
 end
 
@@ -165,10 +142,9 @@ local ed25519 = {}
 
 function ed25519.public_key(seed)
   local d = expand(seed)
-  local p, pk = point(), {}
+  local p = point()
   scalarbase(p, d)
-  pack(pk, p)
-  return string_of(pk, 32)
+  return pack(p)
 end
 
 function ed25519.sign(seed, msg)
@@ -176,10 +152,9 @@ function ed25519.sign(seed, msg)
   local pk = ed25519.public_key(seed)
   local prefix = string_of({table.unpack(d, 33, 64)}, 32)
   local r = reduce(sha512.digest(prefix .. msg))
-  local p, R = point(), {}
+  local p = point()
   scalarbase(p, r)
-  pack(R, p)
-  local Rs = string_of(R, 32)
+  local Rs = pack(p)
   local h = reduce(sha512.digest(Rs .. pk .. msg))
   local x = {}
   for i = 1, 64 do x[i] = 0 end
@@ -197,7 +172,7 @@ local function unpackneg(pk)
   local r = point()
   local t, chk, num, den, den2, den4, den6 = gf(), gf(), gf(), gf(), gf(), gf(), gf()
   set25519(r[3], gf1)
-  unpack25519(r[2], pk)
+  fe.frombytes(r[2], pk)
   S(num, r[2])
   M(den, num, D)
   Z(num, num, r[3])
@@ -207,7 +182,7 @@ local function unpackneg(pk)
   M(den6, den4, den2)
   M(t, den6, num)
   M(t, t, den)
-  pow2523(t, t)
+  fe.pow22523(t, t)
   M(t, t, num)
   M(t, t, den)
   M(t, t, den)
@@ -216,7 +191,7 @@ local function unpackneg(pk)
   if neq25519(chk, num) then M(r[1], r[1], I) end
   S(chk, r[1]); M(chk, chk, den)
   if neq25519(chk, num) then return nil end
-  if par25519(r[1]) == (pk[32] >> 7) then Z(r[1], gf0, r[1]) end
+  if par25519(r[1]) == (pk:byte(32) >> 7) then Z(r[1], gf0, r[1]) end
   M(r[4], r[1], r[2])
   return r
 end
@@ -237,7 +212,7 @@ function ed25519.verify(public, msg, sig)
   end
   local Rs, Ss = sig:sub(1, 32), sig:sub(33, 64)
   if not scalar_is_canonical(Ss) then return false end
-  local q = unpackneg(bytes_of(public))
+  local q = unpackneg(public)
   if not q then return false end
   local h = reduce(sha512.digest(Rs .. public .. msg))
   local p = point()
@@ -245,9 +220,7 @@ function ed25519.verify(public, msg, sig)
   local sb = point()
   scalarbase(sb, bytes_of(Ss))
   add(p, sb)
-  local out = {}
-  pack(out, p)
-  return string_of(out, 32) == Rs
+  return pack(p) == Rs
 end
 
 return ed25519
