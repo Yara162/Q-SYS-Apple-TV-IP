@@ -189,3 +189,12 @@ t.test("credentials stay keyed by IP when Device name changes", function()
   env.set("Credentials", VALID_CREDS)
   t.ok(written["media/AppleTV-IP/10_0_5_118.txt"], "saved under the IP")
 end)
+
+t.test("Pair pressed before the startup connect is not cut off by it", function()
+  local env = start({ DeviceName = "Living Room" })
+  env.trigger("Pair")
+  env.run(nil, 2)
+  t.ok(env.Controls.Status.String:find("^Discovering") or env.Controls.Status.String:find("^Pairing"),
+    env.Controls.Status.String)
+  t.ok(env.Controls.Status.String ~= "Not paired")
+end)

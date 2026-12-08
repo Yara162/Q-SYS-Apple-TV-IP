@@ -800,7 +800,10 @@ function M.start(env)
 
   -- Start a moment after load so the design is fully running.
   status(S.INITIALIZING, "Starting…")
-  env.Timer.CallAfter(function() self.connect_now() end, 0.5)
+  -- (Not if Pair was pressed in the meantime: that would cut the pairing off.)
+  env.Timer.CallAfter(function()
+    if not self.pairing then self.connect_now() end
+  end, 0.5)
 
   M._state = self -- for tests
   return self
