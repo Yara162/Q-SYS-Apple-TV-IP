@@ -58,6 +58,9 @@ function M.env(opts)
     local count = 0
     local function hook()
       count = count + 1000
+      if count == 130000 and os.getenv("TRACE_BIG_CALLBACKS") then
+        io.stderr:write("BIG CALLBACK:\n", debug.traceback("", 2), "\n")
+      end
       if count >= M.CAP then error("Max execution limits exceeded (simulated)") end
     end
     debug.sethook(hook, "", 1000)
@@ -95,6 +98,11 @@ function M.env(opts)
   local function button(name, on)
     local c = env.Controls[name]
     c.Boolean, c.Value, c.Position = on, on and 1 or 0, on and 1 or 0
+    if c.EventHandler then callback(c.EventHandler, c) end
+  end
+  function env.set_value(name, v)
+    local c = env.Controls[name]
+    c.Value, c.Position, c.String = v, v, tostring(v)
     if c.EventHandler then callback(c.EventHandler, c) end
   end
   function env.press(name) button(name, true) end

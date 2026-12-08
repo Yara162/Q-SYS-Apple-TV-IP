@@ -25,10 +25,12 @@ lua5.3 tools/bundle.lua "$TMP" src/plugin/main.lua \
   codec.tlv8=src/codec/tlv8.lua \
   codec.opack=src/codec/opack.lua \
   codec.frame=src/codec/frame.lua \
+  codec.bplist=src/codec/bplist.lua \
   net.mdns=src/net/mdns.lua \
   companion.credentials=src/companion/credentials.lua \
   companion.pairing=src/companion/pairing.lua \
   companion.session=src/companion/session.lua \
+  companion.keyboard=src/companion/keyboard.lua \
   plugin.apps=src/plugin/apps.lua \
   plugin.controller=src/plugin/controller.lua > /dev/null
 LOGO=$(base64 -w0 assets/smartspaces-logo-card.png)

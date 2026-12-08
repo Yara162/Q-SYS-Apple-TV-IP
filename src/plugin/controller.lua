@@ -24,6 +24,7 @@ local session_mod = require("companion.session")
 local credentials = require("companion.credentials")
 local tlv8 = require("codec.tlv8")
 local apps_mod = require("plugin.apps")
+local keyboard = require("companion.keyboard")
 
 local M = {}
 
@@ -34,6 +35,22 @@ M.HID = { Up = 1, Down = 2, Left = 3, Right = 4, Menu = 5, Select = 6, Home = 7,
 
 -- Media control (_mcc) commands for the track buttons.
 M.MCC = { Previous = 4, Next = 3 }
+
+-- _mcc commands held down: begin on press, end on release.
+M.MCC_HOLD = { FastForward = { 8, 9 }, Rewind = { 10, 11 } }
+
+-- Media control flags from _iMC (pyatv MediaControlFlags), one LED each.
+M.FLAGS = { AvailPlay = 0x1, AvailPause = 0x2, AvailNext = 0x4, AvailPrevious = 0x8,
+  AvailFastForward = 0x10, AvailRewind = 0x20, AvailVolume = 0x100,
+  AvailSkipForward = 0x200, AvailSkipBackward = 0x400 }
+
+local SKIP_SECONDS = 10.0
+local VOLUME_INTERVAL = 0.15
+
+-- Keyboard keys: control name -> character (letters follow KeyShift).
+M.KEYS = { KeySpace = " ", KeyDot = ".", KeyDash = "-", KeyUnderscore = "_", KeyAt = "@" }
+for c = string.byte("A"), string.byte("Z") do M.KEYS["Key" .. string.char(c)] = string.char(c):lower() end
+for d = 0, 9 do M.KEYS["Key" .. d] = tostring(d) end
 
 local function app_key(i, field) return string.format("App%02d%s", i, field) end
 
@@ -74,8 +91,10 @@ function M.start(env)
 
   ------------------------------------------------------------ credentials
 
+  -- IP first: with an IP set, Device name only shows the name the Apple TV
+  -- reports, and changing it must not move the saved credentials.
   local function storage_key()
-    local k = C.DeviceName.String ~= "" and C.DeviceName.String or C.IPAddress.String
+    local k = C.IPAddress.String ~= "" and C.IPAddress.String or C.DeviceName.String
     k = (k ~= "" and k or "default"):gsub("[^%w%-_]", "_")
     return k
   end
@@ -168,6 +187,7 @@ function M.start(env)
     worker:clear()
     close_socket()
     session, setup, verify = nil, nil, nil
+    if self.clear_feedback then self.clear_feedback() end
   end
 
   local function write(bytes)
@@ -196,16 +216,26 @@ function M.start(env)
     if self.state ~= "discovering" then return end
     local msg = mdns.parse(packet.Data)
     if not msg then return end
+    local by_ip = C.IPAddress.String ~= ""
     local want = C.DeviceName.String:lower()
     for _, svc in ipairs(mdns.services(msg)) do
       local ip = svc.ip or packet.Address
-      if (want == "" or svc.name:lower() == want) and svc.port then
+      -- With an IP set, the Apple TV at that address is the one, whatever
+      -- its name; without one, Device name picks it (blank: the first).
+      local match
+      if by_ip then
+        match = ip == C.IPAddress.String or packet.Address == C.IPAddress.String
+      else
+        match = want == "" or svc.name:lower() == want
+      end
+      if match and svc.port then
         log(string.format("found %s at %s:%d", svc.name, ip, svc.port))
         found = { ip = ip, port = svc.port, name = svc.name }
+        if by_ip then C.DeviceName.String = svc.name end
         self.discovered()
         return
       end
-      if (want == "" or svc.name:lower() == want) and not svc.port then
+      if match and not svc.port then
         -- Ask for the SRV record of this instance.
         udp:Send(C.IPAddress.String ~= "" and C.IPAddress.String or "224.0.0.251", mdns_port,
           mdns.query(self.mdns_id, { svc.full_name }, mdns.T.SRV))
@@ -327,6 +357,107 @@ function M.start(env)
     end)
   end
 
+  ------------------------------------------------------------ playback
+
+  local flags = 0
+
+  local function set_led(name, on)
+    C[name].Boolean = on
+    C[name].Value = on and 1 or 0
+  end
+
+  local function show_flags(f)
+    flags = f
+    for name, bit in pairs(M.FLAGS) do set_led(name, f & bit ~= 0) end
+  end
+
+  local function mcc(code, args, label)
+    if self.state ~= "ready" or not session then return log(label .. " ignored: not connected") end
+    local c = opack.dict()
+    c._mcc = code
+    for _, kv in ipairs(args or {}) do c[kv[1]] = kv[2] end
+    session:request("_mcc", c, function(msg, err)
+      if err then log(label .. " failed: " .. err) end
+      if msg and code == 5 and type(msg._c) == "table" and type(msg._c._vol) == "number" then
+        C.VolumeLevel.Value = math.floor(msg._c._vol * 100 + 0.5)
+      end
+    end)
+  end
+
+  local function get_volume()
+    if flags & M.FLAGS.AvailVolume ~= 0 then mcc(5, nil, "volume read") end
+  end
+
+  -- Volume fader: at most one SetVolume per VOLUME_INTERVAL, the latest value.
+  local volume_pending, volume_waiting = nil, false
+  local function send_volume()
+    if volume_pending == nil then volume_waiting = false; return end
+    local v = volume_pending
+    volume_pending = nil
+    volume_waiting = true
+    mcc(6, { { "_vol", v / 100.0 } }, "volume")
+    after(VOLUME_INTERVAL, send_volume)
+  end
+
+  ------------------------------------------------------------ keyboard
+
+  local kb_queue, kb_busy = {}, false
+
+  local function show_keyboard(active, text)
+    set_led("KeyboardActive", active)
+    if text then C.KeyboardText.String = text end
+  end
+
+  local function kb_next()
+    if kb_busy or #kb_queue == 0 then return end
+    if self.state ~= "ready" or not session then kb_queue = {}; return end
+    local job = table.remove(kb_queue, 1)
+    -- Letters typed faster than the Apple TV answers go out together.
+    while job[1] == "append" and kb_queue[1] and kb_queue[1][1] == "append" do
+      job[2] = job[2] .. table.remove(kb_queue, 1)[2]
+    end
+    kb_busy = true
+    local g = self.generation
+    keyboard.run(session, job[1], job[2], function(text, err)
+      if g ~= self.generation then return end
+      kb_busy = false
+      if not text then
+        log("keyboard: " .. tostring(err))
+        if err == "no text field" then
+          show_keyboard(false)
+          kb_queue = {}
+        end
+      else
+        show_keyboard(true, text)
+      end
+      kb_next()
+    end)
+  end
+
+  local function kb(op, arg)
+    if self.state ~= "ready" or not session then return log("keyboard ignored: not connected") end
+    kb_queue[#kb_queue + 1] = { op, arg }
+    kb_next()
+  end
+
+  -- Event handlers for a new session.
+  function self.on_session(s)
+    kb_queue, kb_busy = {}, false
+    s:on_event("_iMC", function(content)
+      if type(content) == "table" and math.type(content._mcF) == "integer" then
+        show_flags(content._mcF)
+        get_volume()
+      end
+    end)
+    s:on_event("_tiStarted", function(content)
+      local tiD = keyboard.tiD_of(content)
+      local text
+      if tiD then text = select(2, keyboard.read_state(tiD)) end
+      show_keyboard(true, text or "")
+    end)
+    s:on_event("_tiStopped", function() show_keyboard(false) end)
+  end
+
   local function session_ready()
     self.state = "ready"
     self.attempt = 0
@@ -342,6 +473,11 @@ function M.start(env)
     local out_key, in_key = verify:keys()
     session = session_mod.new(out_key, in_key, write)
     local g = self.generation
+    -- Handle each decoded message in a callback of its own (see session.defer).
+    session.defer = function(fn)
+      env.Timer.CallAfter(function() if g == self.generation then fn() end end, 0)
+    end
+    self.on_session(session)
 
     local function dict(t)
       local d = opack.dict()
@@ -594,6 +730,37 @@ function M.start(env)
     end
   end
   if app_count > 0 then C.RefreshApps.EventHandler = function() fetch_apps() end end
+
+  function self.clear_feedback()
+    show_flags(0)
+    show_keyboard(false)
+    kb_queue, kb_busy = {}, false
+  end
+
+  C.SkipBack.EventHandler = function() mcc(7, { { "_skpS", -SKIP_SECONDS } }, "SkipBack") end
+  C.SkipForward.EventHandler = function() mcc(7, { { "_skpS", SKIP_SECONDS } }, "SkipForward") end
+  for name, codes in pairs(M.MCC_HOLD) do
+    C[name].EventHandler = function(ctl) mcc(ctl.Boolean and codes[1] or codes[2], nil, name) end
+  end
+  C.VolumeLevel.EventHandler = function(ctl)
+    if self.state ~= "ready" or not session then return log("volume ignored: not connected") end
+    if flags & M.FLAGS.AvailVolume == 0 then
+      return log("volume ignored: the Apple TV does not control the volume")
+    end
+    volume_pending = math.floor(ctl.Value + 0.5)
+    if not volume_waiting then send_volume() end
+  end
+
+  for name, ch in pairs(M.KEYS) do
+    C[name].EventHandler = function()
+      local c = ch
+      if C.KeyShift.Boolean and c:match("%l") then c = c:upper() end
+      kb("append", c)
+    end
+  end
+  C.KeyBackspace.EventHandler = function() kb("backspace") end
+  C.KeyClear.EventHandler = function() kb("clear") end
+  C.KeyboardEntry.EventHandler = function(ctl) kb("set", ctl.String) end
 
   C.Pair.EventHandler = function() start_pairing() end
   C.PIN.EventHandler = function()

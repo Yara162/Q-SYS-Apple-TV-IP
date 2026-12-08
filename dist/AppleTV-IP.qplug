@@ -3,8 +3,9 @@
 -- Apple TV Remote uses): PIN pairing from the plugin, then the remote's keys. Runs entirely on the
 -- Core; no bridge PC, IR emitter or extra hardware.
 --
--- PAGES: Setup (status, discovery, pairing), Remote (keys, volume, track), Apps (App Buttons
---   slots that open apps, pre-filled from the apps installed on the Apple TV), About.
+-- PAGES: Setup (status, discovery, pairing), Remote (keys, volume, track, skip, scrub, volume
+--   level, available-control LEDs), Keyboard (types into the Apple TV's active text field), Apps
+--   (App Buttons slots that open apps, pre-filled from the apps installed on the Apple TV), About.
 -- DISCOVERY: by Apple TV name over mDNS, or by IP address.
 -- PAIRING: press Pair, type the PIN shown on the TV. Credentials are kept in the plugin and in
 --   media/AppleTV-IP/ on the Core, so they survive a redeploy.
@@ -19,8 +20,8 @@
 
 PluginInfo = {
   Name = "Smart Spaces WI~Apple TV IP",
-  Version = "1.1.1",
-  BuildVersion = "1.1.1.0",
+  Version = "1.2.0",
+  BuildVersion = "1.2.0.0",
   -- No version in the Id: Designer matches placed instances to the installed plugin by Id, so a
   -- stable Id lets a new version update a design in place instead of needing a re-drag.
   Id = "smartspaces.appletv-ip",
@@ -56,7 +57,7 @@ local function app_count(props) return prop(props, "App Buttons", 8) end
 function AppKey(i, field) return string.format("App%02d%s", i, field) end
 
 function PageNames(props)
-  local pages = { "Setup", "Remote" }
+  local pages = { "Setup", "Remote", "Keyboard" }
   if app_count(props) > 0 then pages[#pages + 1] = "Apps" end
   pages[#pages + 1] = "About"
   return pages
@@ -88,7 +89,20 @@ function GetPages(props)
 end
 
 local REMOTE_KEYS = { "Up", "Down", "Left", "Right", "Select", "Menu", "Home", "PlayPause", "VolumeUp", "VolumeDown" }
-local TRACK_KEYS = { "Previous", "Next" }
+local TRACK_KEYS = { "Previous", "Next", "SkipBack", "SkipForward" }
+local HOLD_KEYS = { "Rewind", "FastForward" }
+local AVAIL = { "AvailPlay", "AvailPause", "AvailNext", "AvailPrevious", "AvailFastForward",
+  "AvailRewind", "AvailVolume", "AvailSkipForward", "AvailSkipBackward" }
+
+-- Keyboard keys, in on-screen rows.
+local KEY_ROWS = {
+  { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0" },
+  { "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P" },
+  { "A", "S", "D", "F", "G", "H", "J", "K", "L", "@" },
+  { "Z", "X", "C", "V", "B", "N", "M", ".", "-", "_" },
+}
+local KEY_NAMES = { ["@"] = "KeyAt", ["."] = "KeyDot", ["-"] = "KeyDash", ["_"] = "KeyUnderscore" }
+local function key_control(ch) return KEY_NAMES[ch] or ("Key" .. ch) end
 
 function GetControls(props)
   local ctls = {
@@ -107,6 +121,26 @@ function GetControls(props)
   for _, key in ipairs(TRACK_KEYS) do
     ctls[#ctls + 1] = { Name = key, ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
   end
+  for _, key in ipairs(HOLD_KEYS) do
+    ctls[#ctls + 1] = { Name = key, ControlType = "Button", ButtonType = "Momentary", PinStyle = "Input", UserPin = true, Count = 1 }
+  end
+  ctls[#ctls + 1] = { Name = "VolumeLevel", ControlType = "Knob", ControlUnit = "Integer", Min = 0, Max = 100,
+    PinStyle = "Both", UserPin = true, Count = 1 }
+  for _, led in ipairs(AVAIL) do
+    ctls[#ctls + 1] = { Name = led, ControlType = "Indicator", IndicatorType = "Led", PinStyle = "Output", UserPin = true, Count = 1 }
+  end
+  ctls[#ctls + 1] = { Name = "KeyboardActive", ControlType = "Indicator", IndicatorType = "Led", PinStyle = "Output", UserPin = true, Count = 1 }
+  ctls[#ctls + 1] = { Name = "KeyboardText", ControlType = "Indicator", IndicatorType = "Text", PinStyle = "Output", UserPin = true, Count = 1 }
+  ctls[#ctls + 1] = { Name = "KeyboardEntry", ControlType = "Text", PinStyle = "Input", UserPin = true, Count = 1 }
+  for _, row in ipairs(KEY_ROWS) do
+    for _, ch in ipairs(row) do
+      ctls[#ctls + 1] = { Name = key_control(ch), ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
+    end
+  end
+  for _, key in ipairs({ "KeySpace", "KeyBackspace", "KeyClear" }) do
+    ctls[#ctls + 1] = { Name = key, ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
+  end
+  ctls[#ctls + 1] = { Name = "KeyShift", ControlType = "Button", ButtonType = "Toggle", PinStyle = "Input", UserPin = true, Count = 1 }
   local n = app_count(props)
   if n > 0 then
     ctls[#ctls + 1] = { Name = "RefreshApps", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
@@ -179,7 +213,7 @@ end
 local function remoteLayout()
   local layout, graphics = {}, {}
   local w, pad = 400, 8
-  background(graphics, w, 400)
+  background(graphics, w, 508)
   title(graphics, "APPLE TV REMOTE", pad, w)
 
   local cx, cy, b = 170, 40, 60
@@ -198,21 +232,42 @@ local function remoteLayout()
 
   button(layout, "VolumeUp", "Remote~Volume Up", "Vol +", 150, 250, 100, 40)
   button(layout, "VolumeDown", "Remote~Volume Down", "Vol -", 150, 295, 100, 40)
+
+  -- Playback: skip, scrub, volume level, and what the playing app allows.
+  button(layout, "SkipBack", "Playback~Skip Back 10 s", "-10 s", 40, 350, 70, 36)
+  button(layout, "Rewind", "Playback~Rewind (hold)", "<<", 115, 350, 70, 36)
+  button(layout, "FastForward", "Playback~Fast Forward (hold)", ">>", 215, 350, 70, 36)
+  button(layout, "SkipForward", "Playback~Skip Forward 10 s", "+10 s", 290, 350, 70, 36)
+  label(graphics, "Volume level", pad, 398, 95)
+  layout["VolumeLevel"] = { PrettyName = "Playback~Volume Level", Style = "Fader", Position = { 108, 398 },
+    Size = { 230, 20 }, Color = UI.Btn }
+  local led_names = { "Play", "Pause", "Previous", "Next", "Rewind", "FastForward", "SkipBackward", "SkipForward", "Volume" }
+  local short = { "Play", "Pause", "Prev", "Next", "Rew", "FF", "Skip-", "Skip+", "Vol" }
+  table.insert(graphics, { Type = "Label", Text = "Available now:", Position = { pad, 430 }, Size = { w - 2 * pad, 14 },
+    Color = UI.Dim, FontSize = 9, IsBold = true, HTextAlign = "Left" })
+  for i, n in ipairs(led_names) do
+    local x = pad + (i - 1) * 43
+    layout["Avail" .. n] = { PrettyName = "Playback~Available~" .. n, Style = "Led", Position = { x + 12, 446 }, Size = { 16, 16 } }
+    table.insert(graphics, { Type = "Label", Text = short[i], Position = { x, 464 }, Size = { 40, 14 },
+      Color = UI.Dim, FontSize = 8, HTextAlign = "Center" })
+  end
   table.insert(graphics, {
     Type = "Label", Text = "Volume works when the Apple TV controls the TV or receiver (HDMI-CEC or IR).",
-    Position = { pad, 350 }, Size = { w - 2 * pad, 32 }, Color = UI.Dim, FontSize = 9, HTextAlign = "Center",
+    Position = { pad, 484 }, Size = { w - 2 * pad, 16 }, Color = UI.Dim, FontSize = 9, HTextAlign = "Center",
   })
   return layout, graphics
 end
 
 local function appsLayout(props)
   local layout, graphics = {}, {}
-  local w, pad, n = 470, 8, app_count(props)
+  local w, pad, n = 350, 8, app_count(props)
   local top, row = 62, 30
   background(graphics, w, top + n * row + 12)
   title(graphics, "APPLE TV APPS", pad, w)
   button(layout, "RefreshApps", "Apps~Refresh Apps", "Refresh Apps", w - pad - 110, 30, 110, 22)
-  table.insert(graphics, { Type = "Label", Text = "App on the Apple TV", Position = { 36, 32 }, Size = { 180, 18 },
+  table.insert(graphics, { Type = "Label", Text = "Choose app", Position = { 36, 44 }, Size = { 170, 16 },
+    Color = UI.Dim, FontSize = 9, IsBold = true, HTextAlign = "Left" })
+  table.insert(graphics, { Type = "Label", Text = "Open", Position = { 214, 44 }, Size = { 120, 16 },
     Color = UI.Dim, FontSize = 9, IsBold = true, HTextAlign = "Left" })
   for i = 1, n do
     local y = top + (i - 1) * row
@@ -221,9 +276,39 @@ local function appsLayout(props)
     layout[AppKey(i, "Select")] = { PrettyName = string.format("Apps~App %02d~App", i), Style = "ComboBox",
       Position = { 36, y }, Size = { 170, 22 }, FontSize = 10 }
     button(layout, AppKey(i, "Launch"), string.format("Apps~App %02d~Open", i), "", 214, y, 120, 22)
-    layout[AppKey(i, "Name")] = { PrettyName = string.format("Apps~App %02d~Name", i), Style = "Text",
-      Position = { 342, y }, Size = { 120, 22 }, FontSize = 9 }
+    -- AppNNName has no place here: it is an output pin; the button shows the name.
   end
+  return layout, graphics
+end
+
+local function keyboardLayout()
+  local layout, graphics = {}, {}
+  local w, pad = 480, 8
+  local kw, kh, gap = 42, 36, 4
+  local top = 100
+  background(graphics, w, top + 5 * (kh + gap) + 40)
+  title(graphics, "APPLE TV KEYBOARD", pad, w)
+  label(graphics, "Text field", pad, 34, 80)
+  layout["KeyboardActive"] = { PrettyName = "Keyboard~Text Field Active", Style = "Led", Position = { 94, 35 }, Size = { 16, 16 } }
+  layout["KeyboardText"] = { PrettyName = "Keyboard~Current Text", Style = "Text", Position = { 118, 34 }, Size = { w - 126, 18 } }
+  label(graphics, "Type & Enter", pad, 62, 80)
+  field(layout, "KeyboardEntry", "Keyboard~Type and Enter", 94, 62, w - 102)
+  for r, row in ipairs(KEY_ROWS) do
+    for c, ch in ipairs(row) do
+      button(layout, key_control(ch), "Keyboard~Key " .. ch, ch, pad + (c - 1) * (kw + gap) + (r - 1) * 10,
+        top + (r - 1) * (kh + gap), kw, kh)
+    end
+  end
+  local y = top + 4 * (kh + gap)
+  layout["KeyShift"] = { PrettyName = "Keyboard~Shift", Style = "Button", Legend = "Shift", Position = { pad, y },
+    Size = { 80, kh }, Color = UI.Btn, FontSize = 11 }
+  button(layout, "KeySpace", "Keyboard~Space", "Space", pad + 86, y, 220, kh)
+  button(layout, "KeyBackspace", "Keyboard~Backspace", "Back", pad + 312, y, 70, kh)
+  button(layout, "KeyClear", "Keyboard~Clear", "Clear", pad + 388, y, 70, kh)
+  table.insert(graphics, {
+    Type = "Label", Text = "Types into the text field that is open on the Apple TV (search boxes, sign-in fields).",
+    Position = { pad, y + kh + 8 }, Size = { w - 2 * pad, 16 }, Color = UI.Dim, FontSize = 9, HTextAlign = "Center",
+  })
   return layout, graphics
 end
 
@@ -278,6 +363,7 @@ function GetControlLayout(props)
   local page = PageNames(props)[page_index]
   if page == "About" then return aboutLayout() end
   if page == "Remote" then return remoteLayout() end
+  if page == "Keyboard" then return keyboardLayout() end
   if page == "Apps" then return appsLayout(props) end
   return setupLayout()
 end
@@ -3233,6 +3319,302 @@ return M
 
 end
 
+__modules["codec.bplist"] = function(require) -- src/codec/bplist.lua
+-- Apple binary property lists ("bplist00"), as used inside the Companion
+-- text-input (RTI) messages: NSKeyedArchiver archives that carry the text
+-- field's session id and contents.
+--
+-- The encoder follows Python plistlib's binary writer step by step, so its
+-- output is byte-identical to plistlib's for the same values (scalars are
+-- shared, dictionaries list all keys before values, sizes are minimal).
+--
+-- Lua representation:
+--   string               Lua string (UTF-8; written as ASCII or UTF-16BE)
+--   integer / real       Lua integer / float
+--   true / false         boolean
+--   data                 bplist.data(bytes)        -> { data = bytes }
+--   UID                  bplist.uid(n)             -> { uid = n }
+--   array                bplist.array{...} or a plain sequence
+--   dictionary           bplist.dict{ {k, v}, ... } (ordered); decoded
+--                        dictionaries are plain tables with string keys
+--
+--   bplist.encode(value) -> bytes
+--   bplist.decode(bytes) -> value | nil, err
+--   bplist.archive_get(archive, path) -> value | nil
+--       follow keys from $top through UID references (pyatv's
+--       read_archive_properties)
+
+local M = {}
+
+local DataMT, UidMT, DictMT, ArrayMT = {}, {}, {}, {}
+
+function M.data(s) return setmetatable({ data = s }, DataMT) end
+function M.uid(n) return setmetatable({ uid = n }, UidMT) end
+function M.dict(pairs_list) return setmetatable({ pairs = pairs_list }, DictMT) end
+function M.array(t) return setmetatable(t, ArrayMT) end
+function M.is_data(v) return getmetatable(v) == DataMT end
+function M.is_uid(v) return getmetatable(v) == UidMT end
+
+---------------------------------------------------------------- UTF-8/16
+
+local function is_ascii(s) return not s:find("[\128-\255]") end
+
+local function utf8_to_utf16be(s)
+  local out = {}
+  for _, cp in utf8.codes(s) do
+    if cp >= 0x10000 then
+      cp = cp - 0x10000
+      out[#out + 1] = string.pack(">I2I2", 0xD800 | (cp >> 10), 0xDC00 | (cp & 0x3FF))
+    else
+      out[#out + 1] = string.pack(">I2", cp)
+    end
+  end
+  return table.concat(out)
+end
+
+local function utf16be_to_utf8(s)
+  local out, i = {}, 1
+  while i + 1 <= #s do
+    local u = string.unpack(">I2", s, i)
+    i = i + 2
+    if u >= 0xD800 and u <= 0xDBFF and i + 1 <= #s then
+      local lo = string.unpack(">I2", s, i)
+      if lo >= 0xDC00 and lo <= 0xDFFF then
+        u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
+        i = i + 2
+      end
+    end
+    out[#out + 1] = utf8.char(u)
+  end
+  return table.concat(out)
+end
+
+---------------------------------------------------------------- encode
+
+local function count_to_size(n)
+  if n < 1 << 8 then return 1 end
+  if n < 1 << 16 then return 2 end
+  if n < 1 << 32 then return 4 end
+  return 8
+end
+
+local SIZE_FMT = { [1] = ">I1", [2] = ">I2", [4] = ">I4", [8] = ">I8" }
+
+local function kind(v)
+  local t = type(v)
+  if t == "string" then return "string" end
+  if t == "boolean" then return "bool" end
+  if t == "number" then return math.type(v) == "integer" and "int" or "real" end
+  local mt = getmetatable(v)
+  if mt == DataMT then return "data" end
+  if mt == UidMT then return "uid" end
+  if mt == DictMT then return "dict" end
+  if t == "table" then return "array" end
+  error("bplist: cannot encode " .. t)
+end
+
+-- plistlib shares equal scalars (str, int, float, bytes, bool); containers
+-- and UIDs are shared only when they are the same object.
+local function scalar_key(v, k)
+  if k == "string" then return "s" .. v end
+  if k == "int" then return "i" .. v end
+  if k == "real" then return "r" .. string.format("%a", v) end
+  if k == "bool" then return v and "bt" or "bf" end
+  if k == "data" then return "d" .. v.data end
+  return nil
+end
+
+local function size_header(token, n)
+  if n < 15 then return string.char(token | n) end
+  if n < 1 << 8 then return string.pack(">BBB", token | 0xF, 0x10, n) end
+  if n < 1 << 16 then return string.pack(">BBI2", token | 0xF, 0x11, n) end
+  if n < 1 << 32 then return string.pack(">BBI4", token | 0xF, 0x12, n) end
+  return string.pack(">BBI8", token | 0xF, 0x13, n)
+end
+
+function M.encode(root)
+  local objs, ids = {}, {}
+
+  local function ref_of(v)
+    local key = scalar_key(v, kind(v))
+    return ids[key or v]
+  end
+
+  local function flatten(v)
+    local k = kind(v)
+    local key = scalar_key(v, k)
+    if ids[key or v] then return end
+    objs[#objs + 1] = v
+    ids[key or v] = #objs - 1
+    if k == "dict" then
+      for _, kv in ipairs(v.pairs) do flatten(kv[1]) end
+      for _, kv in ipairs(v.pairs) do flatten(kv[2]) end
+    elseif k == "array" then
+      for _, item in ipairs(v) do flatten(item) end
+    end
+  end
+  flatten(root)
+
+  local ref_size = count_to_size(#objs)
+  local ref_fmt = SIZE_FMT[ref_size]
+  local out, offsets, pos = { "bplist00" }, {}, 8
+
+  local function emit(s)
+    out[#out + 1] = s
+    pos = pos + #s
+  end
+
+  for i, v in ipairs(objs) do
+    offsets[i] = pos
+    local k = kind(v)
+    if k == "bool" then
+      emit(v and "\9" or "\8")
+    elseif k == "int" then
+      if v < 0 then emit("\19" .. string.pack(">i8", v))
+      elseif v < 1 << 8 then emit("\16" .. string.pack(">I1", v))
+      elseif v < 1 << 16 then emit("\17" .. string.pack(">I2", v))
+      elseif v < 1 << 32 then emit("\18" .. string.pack(">I4", v))
+      else emit("\19" .. string.pack(">i8", v)) end
+    elseif k == "real" then
+      emit("\35" .. string.pack(">d", v))
+    elseif k == "data" then
+      emit(size_header(0x40, #v.data) .. v.data)
+    elseif k == "string" then
+      if is_ascii(v) then
+        emit(size_header(0x50, #v) .. v)
+      else
+        local u = utf8_to_utf16be(v)
+        emit(size_header(0x60, #u // 2) .. u)
+      end
+    elseif k == "uid" then
+      local n = v.uid
+      if n < 1 << 8 then emit(string.pack(">BI1", 0x80, n))
+      elseif n < 1 << 16 then emit(string.pack(">BI2", 0x81, n))
+      elseif n < 1 << 32 then emit(string.pack(">BI4", 0x83, n))
+      else emit(string.pack(">BI8", 0x87, n)) end
+    elseif k == "array" then
+      local refs = {}
+      for j, item in ipairs(v) do refs[j] = string.pack(ref_fmt, ref_of(item)) end
+      emit(size_header(0xA0, #v) .. table.concat(refs))
+    else -- dict
+      local krefs, vrefs = {}, {}
+      for j, kv in ipairs(v.pairs) do
+        krefs[j] = string.pack(ref_fmt, ref_of(kv[1]))
+        vrefs[j] = string.pack(ref_fmt, ref_of(kv[2]))
+      end
+      emit(size_header(0xD0, #v.pairs) .. table.concat(krefs) .. table.concat(vrefs))
+    end
+  end
+
+  local table_offset = pos
+  local offset_size = count_to_size(table_offset)
+  local offset_fmt = SIZE_FMT[offset_size]
+  for i = 1, #objs do out[#out + 1] = string.pack(offset_fmt, offsets[i]) end
+  out[#out + 1] = string.pack(">I5BBBI8I8I8", 0, 0, offset_size, ref_size, #objs, ref_of(root), table_offset)
+  return table.concat(out)
+end
+
+---------------------------------------------------------------- decode
+
+local function decode(data)
+  if #data < 40 or data:sub(1, 8) ~= "bplist00" then error("bplist: not a binary plist", 0) end
+  local offset_size, ref_size, count, top, table_offset = string.unpack(">BBI8I8I8", data, #data - 25)
+  if offset_size < 1 or offset_size > 8 or ref_size < 1 or ref_size > 8 then error("bplist: bad trailer", 0) end
+  if table_offset + count * offset_size > #data - 32 then error("bplist: offset table out of range", 0) end
+  local function uint(pos, n)
+    if pos + n - 1 > #data then error("bplist: truncated", 0) end
+    local v = 0
+    for i = 0, n - 1 do v = (v << 8) | data:byte(pos + i) end
+    return v
+  end
+  local function offset_of(ref)
+    if ref >= count then error("bplist: reference out of range", 0) end
+    return uint(table_offset + 1 + ref * offset_size, offset_size) + 1
+  end
+
+  local depth = 0
+  local read
+
+  local function length(pos, low)
+    if low ~= 0xF then return low, pos end
+    local marker = data:byte(pos)
+    if not marker or marker & 0xF0 ~= 0x10 then error("bplist: bad length", 0) end
+    local n = 1 << (marker & 0x0F)
+    return uint(pos + 1, n), pos + 1 + n
+  end
+
+  read = function(ref)
+    depth = depth + 1
+    if depth > 64 then error("bplist: nested too deeply", 0) end
+    local pos = offset_of(ref)
+    local marker = data:byte(pos)
+    if not marker then error("bplist: truncated", 0) end
+    local hi, lo = marker >> 4, marker & 0x0F
+    local v
+    if marker == 0x08 then v = false
+    elseif marker == 0x09 then v = true
+    elseif hi == 0x1 then
+      local n = 1 << lo
+      if n == 8 then v = string.unpack(">i8", data, pos + 1) else v = uint(pos + 1, n) end
+    elseif hi == 0x2 then
+      v = lo == 2 and string.unpack(">f", data, pos + 1) or string.unpack(">d", data, pos + 1)
+    elseif hi == 0x4 then
+      local n, p = length(pos + 1, lo)
+      if p + n - 1 > #data then error("bplist: truncated data", 0) end
+      v = M.data(data:sub(p, p + n - 1))
+    elseif hi == 0x5 then
+      local n, p = length(pos + 1, lo)
+      if p + n - 1 > #data then error("bplist: truncated string", 0) end
+      v = data:sub(p, p + n - 1)
+    elseif hi == 0x6 then
+      local n, p = length(pos + 1, lo)
+      if p + 2 * n - 1 > #data then error("bplist: truncated string", 0) end
+      v = utf16be_to_utf8(data:sub(p, p + 2 * n - 1))
+    elseif hi == 0x8 then
+      v = M.uid(uint(pos + 1, lo + 1))
+    elseif hi == 0xA then
+      local n, p = length(pos + 1, lo)
+      v = M.array({})
+      for i = 1, n do v[i] = read(uint(p + (i - 1) * ref_size, ref_size)) end
+    elseif hi == 0xD then
+      local n, p = length(pos + 1, lo)
+      v = {}
+      for i = 1, n do
+        local key = read(uint(p + (i - 1) * ref_size, ref_size))
+        v[key] = read(uint(p + (n + i - 1) * ref_size, ref_size))
+      end
+    else
+      error(string.format("bplist: unsupported marker 0x%02x", marker), 0)
+    end
+    depth = depth - 1
+    return v
+  end
+  return read(top)
+end
+
+function M.decode(data)
+  local ok, v = pcall(decode, data)
+  if not ok then return nil, tostring(v) end
+  return v
+end
+
+function M.archive_get(archive, path)
+  if type(archive) ~= "table" or type(archive["$objects"]) ~= "table" then return nil end
+  local objects = archive["$objects"]
+  local element = archive["$top"]
+  for _, key in ipairs(path) do
+    if type(element) ~= "table" then return nil end
+    element = element[key]
+    if M.is_uid(element) then element = objects[element.uid + 1] end
+    if element == nil then return nil end
+  end
+  return element
+end
+
+return M
+
+end
+
 __modules["net.mdns"] = function(require) -- src/net/mdns.lua
 -- Minimal DNS / mDNS for finding Apple TVs' Companion service.
 --
@@ -3772,6 +4154,10 @@ __modules["companion.session"] = function(require) -- src/companion/session.lua
 --                                        with s.err; incoming frames must
 --                                        be handled in arrival order
 --   s:pending() -> number of requests awaiting a reply
+--   s.defer                              optional fn(f): run f later (on the
+--                                        Core, in a fresh timer callback), so
+--                                        a reply handler's work does not share
+--                                        a callback with the decryption
 --
 -- Outgoing messages are sealed at once (they are small); large incoming
 -- frames (an app list is about 3.5 KB) are decrypted as tasks.
@@ -3887,10 +4273,138 @@ function Session:receive_task(frame_type, header, payload)
           self.err = err
           return false
         end
-        self:dispatch(msg)
+        if self.defer then
+          self.defer(function() self:dispatch(msg) end)
+        else
+          self:dispatch(msg)
+        end
         return true
       end, opack.decode_cost(#payload) + 2000 },
   })
+end
+
+return M
+
+end
+
+__modules["companion.keyboard"] = function(require) -- src/companion/keyboard.lua
+-- Text input on the Apple TV (Apple's "RTI", remote text input), as pyatv
+-- 0.18.0 does it over Companion (protocols/companion/api.py,
+-- text_input_command; plist_payloads/rti_text_operations.py).
+--
+-- Each operation restarts the text-input session (_tiStop, then _tiStart),
+-- whose reply carries _tiD: an NSKeyedArchiver plist with the session id
+-- and the field's current text. It then sends _tiC events with pyatv's two
+-- payloads: clear, and insert text. No _tiD means no text field is active.
+--
+--   keyboard.clear_payload(session_uuid) -> bplist bytes
+--   keyboard.insert_payload(session_uuid, text) -> bplist bytes
+--   keyboard.read_state(tiD) -> session_uuid, text  (nil if not a text session)
+--   keyboard.drop_last_char(text) -> text           (UTF-8 aware)
+--   keyboard.run(session, op, arg, done)
+--       op: "append" | "set" | "clear" | "backspace"; done(text) with the
+--       field's new text, or done(nil, err) ("no text field" when none)
+
+local bplist = require("codec.bplist")
+local opack = require("codec.opack")
+
+local M = {}
+
+local D, U, A = bplist.dict, bplist.uid, bplist.array
+
+local function class(name)
+  return D({ { "$classname", name }, { "$classes", A({ name, "NSObject" }) } })
+end
+
+local function archive(objects)
+  return bplist.encode(D({
+    { "$version", 100000 },
+    { "$archiver", "RTIKeyedArchiver" },
+    { "$top", D({ { "textOperations", U(1) } }) },
+    { "$objects", A(objects) },
+  }))
+end
+
+function M.clear_payload(session_uuid)
+  return archive({
+    "$null",
+    D({ { "$class", U(7) }, { "targetSessionUUID", U(5) }, { "keyboardOutput", U(2) }, { "textToAssert", U(4) } }),
+    D({ { "$class", U(3) } }),
+    class("TIKeyboardOutput"),
+    "",
+    D({ { "NS.uuidbytes", bplist.data(session_uuid) }, { "$class", U(6) } }),
+    class("NSUUID"),
+    class("RTITextOperations"),
+  })
+end
+
+function M.insert_payload(session_uuid, text)
+  return archive({
+    "$null",
+    D({ { "keyboardOutput", U(2) }, { "$class", U(7) }, { "targetSessionUUID", U(5) } }),
+    D({ { "insertionText", U(3) }, { "$class", U(4) } }),
+    text,
+    class("TIKeyboardOutput"),
+    D({ { "NS.uuidbytes", bplist.data(session_uuid) }, { "$class", U(6) } }),
+    class("NSUUID"),
+    class("RTITextOperations"),
+  })
+end
+
+function M.read_state(tiD)
+  local a = bplist.decode(tiD)
+  if not a then return nil end
+  local uuid = bplist.archive_get(a, { "sessionUUID" })
+  if bplist.is_data(uuid) then uuid = uuid.data end
+  if type(uuid) ~= "string" then return nil end
+  local text = bplist.archive_get(a, { "documentState", "docSt", "contextBeforeInput" })
+  if type(text) ~= "string" then text = "" end
+  return uuid, text
+end
+
+function M.drop_last_char(text)
+  local last = utf8.offset(text, -1)
+  if not last then return text:sub(1, -2) end
+  return text:sub(1, last - 1)
+end
+
+-- The _tiD bytes of a _tiStart reply (or _tiStarted event), if any.
+function M.tiD_of(content)
+  local d = type(content) == "table" and content._tiD
+  if opack.kind(d) == "bytes" then return d.data end
+  if type(d) == "string" then return d end
+  return nil
+end
+
+local function ti_event(session, payload)
+  local c = opack.dict()
+  c._tiV = 1
+  c._tiD = opack.bytes(payload)
+  session:event("_tiC", c)
+end
+
+function M.run(session, op, arg, done)
+  session:request("_tiStop", opack.dict(), function()
+    session:request("_tiStart", opack.dict(), function(msg, err)
+      if not msg then return done(nil, err) end
+      local tiD = M.tiD_of(msg._c)
+      local uuid, current
+      if tiD then uuid, current = M.read_state(tiD) end
+      if not uuid then return done(nil, "no text field") end
+      local new_text
+      if op == "append" then
+        new_text = current .. arg
+        ti_event(session, M.insert_payload(uuid, arg))
+      else
+        if op == "set" then new_text = arg
+        elseif op == "clear" then new_text = ""
+        else new_text = M.drop_last_char(current) end -- backspace
+        ti_event(session, M.clear_payload(uuid))
+        if new_text ~= "" then ti_event(session, M.insert_payload(uuid, new_text)) end
+      end
+      done(new_text)
+    end)
+  end)
 end
 
 return M
@@ -4069,6 +4583,7 @@ local session_mod = require("companion.session")
 local credentials = require("companion.credentials")
 local tlv8 = require("codec.tlv8")
 local apps_mod = require("plugin.apps")
+local keyboard = require("companion.keyboard")
 
 local M = {}
 
@@ -4079,6 +4594,22 @@ M.HID = { Up = 1, Down = 2, Left = 3, Right = 4, Menu = 5, Select = 6, Home = 7,
 
 -- Media control (_mcc) commands for the track buttons.
 M.MCC = { Previous = 4, Next = 3 }
+
+-- _mcc commands held down: begin on press, end on release.
+M.MCC_HOLD = { FastForward = { 8, 9 }, Rewind = { 10, 11 } }
+
+-- Media control flags from _iMC (pyatv MediaControlFlags), one LED each.
+M.FLAGS = { AvailPlay = 0x1, AvailPause = 0x2, AvailNext = 0x4, AvailPrevious = 0x8,
+  AvailFastForward = 0x10, AvailRewind = 0x20, AvailVolume = 0x100,
+  AvailSkipForward = 0x200, AvailSkipBackward = 0x400 }
+
+local SKIP_SECONDS = 10.0
+local VOLUME_INTERVAL = 0.15
+
+-- Keyboard keys: control name -> character (letters follow KeyShift).
+M.KEYS = { KeySpace = " ", KeyDot = ".", KeyDash = "-", KeyUnderscore = "_", KeyAt = "@" }
+for c = string.byte("A"), string.byte("Z") do M.KEYS["Key" .. string.char(c)] = string.char(c):lower() end
+for d = 0, 9 do M.KEYS["Key" .. d] = tostring(d) end
 
 local function app_key(i, field) return string.format("App%02d%s", i, field) end
 
@@ -4119,8 +4650,10 @@ function M.start(env)
 
   ------------------------------------------------------------ credentials
 
+  -- IP first: with an IP set, Device name only shows the name the Apple TV
+  -- reports, and changing it must not move the saved credentials.
   local function storage_key()
-    local k = C.DeviceName.String ~= "" and C.DeviceName.String or C.IPAddress.String
+    local k = C.IPAddress.String ~= "" and C.IPAddress.String or C.DeviceName.String
     k = (k ~= "" and k or "default"):gsub("[^%w%-_]", "_")
     return k
   end
@@ -4213,6 +4746,7 @@ function M.start(env)
     worker:clear()
     close_socket()
     session, setup, verify = nil, nil, nil
+    if self.clear_feedback then self.clear_feedback() end
   end
 
   local function write(bytes)
@@ -4241,16 +4775,26 @@ function M.start(env)
     if self.state ~= "discovering" then return end
     local msg = mdns.parse(packet.Data)
     if not msg then return end
+    local by_ip = C.IPAddress.String ~= ""
     local want = C.DeviceName.String:lower()
     for _, svc in ipairs(mdns.services(msg)) do
       local ip = svc.ip or packet.Address
-      if (want == "" or svc.name:lower() == want) and svc.port then
+      -- With an IP set, the Apple TV at that address is the one, whatever
+      -- its name; without one, Device name picks it (blank: the first).
+      local match
+      if by_ip then
+        match = ip == C.IPAddress.String or packet.Address == C.IPAddress.String
+      else
+        match = want == "" or svc.name:lower() == want
+      end
+      if match and svc.port then
         log(string.format("found %s at %s:%d", svc.name, ip, svc.port))
         found = { ip = ip, port = svc.port, name = svc.name }
+        if by_ip then C.DeviceName.String = svc.name end
         self.discovered()
         return
       end
-      if (want == "" or svc.name:lower() == want) and not svc.port then
+      if match and not svc.port then
         -- Ask for the SRV record of this instance.
         udp:Send(C.IPAddress.String ~= "" and C.IPAddress.String or "224.0.0.251", mdns_port,
           mdns.query(self.mdns_id, { svc.full_name }, mdns.T.SRV))
@@ -4372,6 +4916,107 @@ function M.start(env)
     end)
   end
 
+  ------------------------------------------------------------ playback
+
+  local flags = 0
+
+  local function set_led(name, on)
+    C[name].Boolean = on
+    C[name].Value = on and 1 or 0
+  end
+
+  local function show_flags(f)
+    flags = f
+    for name, bit in pairs(M.FLAGS) do set_led(name, f & bit ~= 0) end
+  end
+
+  local function mcc(code, args, label)
+    if self.state ~= "ready" or not session then return log(label .. " ignored: not connected") end
+    local c = opack.dict()
+    c._mcc = code
+    for _, kv in ipairs(args or {}) do c[kv[1]] = kv[2] end
+    session:request("_mcc", c, function(msg, err)
+      if err then log(label .. " failed: " .. err) end
+      if msg and code == 5 and type(msg._c) == "table" and type(msg._c._vol) == "number" then
+        C.VolumeLevel.Value = math.floor(msg._c._vol * 100 + 0.5)
+      end
+    end)
+  end
+
+  local function get_volume()
+    if flags & M.FLAGS.AvailVolume ~= 0 then mcc(5, nil, "volume read") end
+  end
+
+  -- Volume fader: at most one SetVolume per VOLUME_INTERVAL, the latest value.
+  local volume_pending, volume_waiting = nil, false
+  local function send_volume()
+    if volume_pending == nil then volume_waiting = false; return end
+    local v = volume_pending
+    volume_pending = nil
+    volume_waiting = true
+    mcc(6, { { "_vol", v / 100.0 } }, "volume")
+    after(VOLUME_INTERVAL, send_volume)
+  end
+
+  ------------------------------------------------------------ keyboard
+
+  local kb_queue, kb_busy = {}, false
+
+  local function show_keyboard(active, text)
+    set_led("KeyboardActive", active)
+    if text then C.KeyboardText.String = text end
+  end
+
+  local function kb_next()
+    if kb_busy or #kb_queue == 0 then return end
+    if self.state ~= "ready" or not session then kb_queue = {}; return end
+    local job = table.remove(kb_queue, 1)
+    -- Letters typed faster than the Apple TV answers go out together.
+    while job[1] == "append" and kb_queue[1] and kb_queue[1][1] == "append" do
+      job[2] = job[2] .. table.remove(kb_queue, 1)[2]
+    end
+    kb_busy = true
+    local g = self.generation
+    keyboard.run(session, job[1], job[2], function(text, err)
+      if g ~= self.generation then return end
+      kb_busy = false
+      if not text then
+        log("keyboard: " .. tostring(err))
+        if err == "no text field" then
+          show_keyboard(false)
+          kb_queue = {}
+        end
+      else
+        show_keyboard(true, text)
+      end
+      kb_next()
+    end)
+  end
+
+  local function kb(op, arg)
+    if self.state ~= "ready" or not session then return log("keyboard ignored: not connected") end
+    kb_queue[#kb_queue + 1] = { op, arg }
+    kb_next()
+  end
+
+  -- Event handlers for a new session.
+  function self.on_session(s)
+    kb_queue, kb_busy = {}, false
+    s:on_event("_iMC", function(content)
+      if type(content) == "table" and math.type(content._mcF) == "integer" then
+        show_flags(content._mcF)
+        get_volume()
+      end
+    end)
+    s:on_event("_tiStarted", function(content)
+      local tiD = keyboard.tiD_of(content)
+      local text
+      if tiD then text = select(2, keyboard.read_state(tiD)) end
+      show_keyboard(true, text or "")
+    end)
+    s:on_event("_tiStopped", function() show_keyboard(false) end)
+  end
+
   local function session_ready()
     self.state = "ready"
     self.attempt = 0
@@ -4387,6 +5032,11 @@ function M.start(env)
     local out_key, in_key = verify:keys()
     session = session_mod.new(out_key, in_key, write)
     local g = self.generation
+    -- Handle each decoded message in a callback of its own (see session.defer).
+    session.defer = function(fn)
+      env.Timer.CallAfter(function() if g == self.generation then fn() end end, 0)
+    end
+    self.on_session(session)
 
     local function dict(t)
       local d = opack.dict()
@@ -4639,6 +5289,37 @@ function M.start(env)
     end
   end
   if app_count > 0 then C.RefreshApps.EventHandler = function() fetch_apps() end end
+
+  function self.clear_feedback()
+    show_flags(0)
+    show_keyboard(false)
+    kb_queue, kb_busy = {}, false
+  end
+
+  C.SkipBack.EventHandler = function() mcc(7, { { "_skpS", -SKIP_SECONDS } }, "SkipBack") end
+  C.SkipForward.EventHandler = function() mcc(7, { { "_skpS", SKIP_SECONDS } }, "SkipForward") end
+  for name, codes in pairs(M.MCC_HOLD) do
+    C[name].EventHandler = function(ctl) mcc(ctl.Boolean and codes[1] or codes[2], nil, name) end
+  end
+  C.VolumeLevel.EventHandler = function(ctl)
+    if self.state ~= "ready" or not session then return log("volume ignored: not connected") end
+    if flags & M.FLAGS.AvailVolume == 0 then
+      return log("volume ignored: the Apple TV does not control the volume")
+    end
+    volume_pending = math.floor(ctl.Value + 0.5)
+    if not volume_waiting then send_volume() end
+  end
+
+  for name, ch in pairs(M.KEYS) do
+    C[name].EventHandler = function()
+      local c = ch
+      if C.KeyShift.Boolean and c:match("%l") then c = c:upper() end
+      kb("append", c)
+    end
+  end
+  C.KeyBackspace.EventHandler = function() kb("backspace") end
+  C.KeyClear.EventHandler = function() kb("clear") end
+  C.KeyboardEntry.EventHandler = function(ctl) kb("set", ctl.String) end
 
   C.Pair.EventHandler = function() start_pairing() end
   C.PIN.EventHandler = function()

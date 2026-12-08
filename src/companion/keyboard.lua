@@ -98,7 +98,8 @@ function M.run(session, op, arg, done)
     session:request("_tiStart", opack.dict(), function(msg, err)
       if not msg then return done(nil, err) end
       local tiD = M.tiD_of(msg._c)
-      local uuid, current = tiD and M.read_state(tiD)
+      local uuid, current
+      if tiD then uuid, current = M.read_state(tiD) end
       if not uuid then return done(nil, "no text field") end
       local new_text
       if op == "append" then

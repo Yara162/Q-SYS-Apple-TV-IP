@@ -3,8 +3,9 @@
 -- Apple TV Remote uses): PIN pairing from the plugin, then the remote's keys. Runs entirely on the
 -- Core; no bridge PC, IR emitter or extra hardware.
 --
--- PAGES: Setup (status, discovery, pairing), Remote (keys, volume, track), Apps (App Buttons
---   slots that open apps, pre-filled from the apps installed on the Apple TV), About.
+-- PAGES: Setup (status, discovery, pairing), Remote (keys, volume, track, skip, scrub, volume
+--   level, available-control LEDs), Keyboard (types into the Apple TV's active text field), Apps
+--   (App Buttons slots that open apps, pre-filled from the apps installed on the Apple TV), About.
 -- DISCOVERY: by Apple TV name over mDNS, or by IP address.
 -- PAIRING: press Pair, type the PIN shown on the TV. Credentials are kept in the plugin and in
 --   media/AppleTV-IP/ on the Core, so they survive a redeploy.
@@ -19,8 +20,8 @@
 
 PluginInfo = {
   Name = "Smart Spaces WI~Apple TV IP",
-  Version = "1.1.1",
-  BuildVersion = "1.1.1.0",
+  Version = "1.2.0",
+  BuildVersion = "1.2.0.0",
   -- No version in the Id: Designer matches placed instances to the installed plugin by Id, so a
   -- stable Id lets a new version update a design in place instead of needing a re-drag.
   Id = "smartspaces.appletv-ip",
@@ -56,7 +57,7 @@ local function app_count(props) return prop(props, "App Buttons", 8) end
 function AppKey(i, field) return string.format("App%02d%s", i, field) end
 
 function PageNames(props)
-  local pages = { "Setup", "Remote" }
+  local pages = { "Setup", "Remote", "Keyboard" }
   if app_count(props) > 0 then pages[#pages + 1] = "Apps" end
   pages[#pages + 1] = "About"
   return pages
@@ -88,7 +89,20 @@ function GetPages(props)
 end
 
 local REMOTE_KEYS = { "Up", "Down", "Left", "Right", "Select", "Menu", "Home", "PlayPause", "VolumeUp", "VolumeDown" }
-local TRACK_KEYS = { "Previous", "Next" }
+local TRACK_KEYS = { "Previous", "Next", "SkipBack", "SkipForward" }
+local HOLD_KEYS = { "Rewind", "FastForward" }
+local AVAIL = { "AvailPlay", "AvailPause", "AvailNext", "AvailPrevious", "AvailFastForward",
+  "AvailRewind", "AvailVolume", "AvailSkipForward", "AvailSkipBackward" }
+
+-- Keyboard keys, in on-screen rows.
+local KEY_ROWS = {
+  { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0" },
+  { "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P" },
+  { "A", "S", "D", "F", "G", "H", "J", "K", "L", "@" },
+  { "Z", "X", "C", "V", "B", "N", "M", ".", "-", "_" },
+}
+local KEY_NAMES = { ["@"] = "KeyAt", ["."] = "KeyDot", ["-"] = "KeyDash", ["_"] = "KeyUnderscore" }
+local function key_control(ch) return KEY_NAMES[ch] or ("Key" .. ch) end
 
 function GetControls(props)
   local ctls = {
@@ -107,6 +121,26 @@ function GetControls(props)
   for _, key in ipairs(TRACK_KEYS) do
     ctls[#ctls + 1] = { Name = key, ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
   end
+  for _, key in ipairs(HOLD_KEYS) do
+    ctls[#ctls + 1] = { Name = key, ControlType = "Button", ButtonType = "Momentary", PinStyle = "Input", UserPin = true, Count = 1 }
+  end
+  ctls[#ctls + 1] = { Name = "VolumeLevel", ControlType = "Knob", ControlUnit = "Integer", Min = 0, Max = 100,
+    PinStyle = "Both", UserPin = true, Count = 1 }
+  for _, led in ipairs(AVAIL) do
+    ctls[#ctls + 1] = { Name = led, ControlType = "Indicator", IndicatorType = "Led", PinStyle = "Output", UserPin = true, Count = 1 }
+  end
+  ctls[#ctls + 1] = { Name = "KeyboardActive", ControlType = "Indicator", IndicatorType = "Led", PinStyle = "Output", UserPin = true, Count = 1 }
+  ctls[#ctls + 1] = { Name = "KeyboardText", ControlType = "Indicator", IndicatorType = "Text", PinStyle = "Output", UserPin = true, Count = 1 }
+  ctls[#ctls + 1] = { Name = "KeyboardEntry", ControlType = "Text", PinStyle = "Input", UserPin = true, Count = 1 }
+  for _, row in ipairs(KEY_ROWS) do
+    for _, ch in ipairs(row) do
+      ctls[#ctls + 1] = { Name = key_control(ch), ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
+    end
+  end
+  for _, key in ipairs({ "KeySpace", "KeyBackspace", "KeyClear" }) do
+    ctls[#ctls + 1] = { Name = key, ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
+  end
+  ctls[#ctls + 1] = { Name = "KeyShift", ControlType = "Button", ButtonType = "Toggle", PinStyle = "Input", UserPin = true, Count = 1 }
   local n = app_count(props)
   if n > 0 then
     ctls[#ctls + 1] = { Name = "RefreshApps", ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
@@ -179,7 +213,7 @@ end
 local function remoteLayout()
   local layout, graphics = {}, {}
   local w, pad = 400, 8
-  background(graphics, w, 400)
+  background(graphics, w, 508)
   title(graphics, "APPLE TV REMOTE", pad, w)
 
   local cx, cy, b = 170, 40, 60
@@ -198,21 +232,42 @@ local function remoteLayout()
 
   button(layout, "VolumeUp", "Remote~Volume Up", "Vol +", 150, 250, 100, 40)
   button(layout, "VolumeDown", "Remote~Volume Down", "Vol -", 150, 295, 100, 40)
+
+  -- Playback: skip, scrub, volume level, and what the playing app allows.
+  button(layout, "SkipBack", "Playback~Skip Back 10 s", "-10 s", 40, 350, 70, 36)
+  button(layout, "Rewind", "Playback~Rewind (hold)", "<<", 115, 350, 70, 36)
+  button(layout, "FastForward", "Playback~Fast Forward (hold)", ">>", 215, 350, 70, 36)
+  button(layout, "SkipForward", "Playback~Skip Forward 10 s", "+10 s", 290, 350, 70, 36)
+  label(graphics, "Volume level", pad, 398, 95)
+  layout["VolumeLevel"] = { PrettyName = "Playback~Volume Level", Style = "Fader", Position = { 108, 398 },
+    Size = { 230, 20 }, Color = UI.Btn }
+  local led_names = { "Play", "Pause", "Previous", "Next", "Rewind", "FastForward", "SkipBackward", "SkipForward", "Volume" }
+  local short = { "Play", "Pause", "Prev", "Next", "Rew", "FF", "Skip-", "Skip+", "Vol" }
+  table.insert(graphics, { Type = "Label", Text = "Available now:", Position = { pad, 430 }, Size = { w - 2 * pad, 14 },
+    Color = UI.Dim, FontSize = 9, IsBold = true, HTextAlign = "Left" })
+  for i, n in ipairs(led_names) do
+    local x = pad + (i - 1) * 43
+    layout["Avail" .. n] = { PrettyName = "Playback~Available~" .. n, Style = "Led", Position = { x + 12, 446 }, Size = { 16, 16 } }
+    table.insert(graphics, { Type = "Label", Text = short[i], Position = { x, 464 }, Size = { 40, 14 },
+      Color = UI.Dim, FontSize = 8, HTextAlign = "Center" })
+  end
   table.insert(graphics, {
     Type = "Label", Text = "Volume works when the Apple TV controls the TV or receiver (HDMI-CEC or IR).",
-    Position = { pad, 350 }, Size = { w - 2 * pad, 32 }, Color = UI.Dim, FontSize = 9, HTextAlign = "Center",
+    Position = { pad, 484 }, Size = { w - 2 * pad, 16 }, Color = UI.Dim, FontSize = 9, HTextAlign = "Center",
   })
   return layout, graphics
 end
 
 local function appsLayout(props)
   local layout, graphics = {}, {}
-  local w, pad, n = 470, 8, app_count(props)
+  local w, pad, n = 350, 8, app_count(props)
   local top, row = 62, 30
   background(graphics, w, top + n * row + 12)
   title(graphics, "APPLE TV APPS", pad, w)
   button(layout, "RefreshApps", "Apps~Refresh Apps", "Refresh Apps", w - pad - 110, 30, 110, 22)
-  table.insert(graphics, { Type = "Label", Text = "App on the Apple TV", Position = { 36, 32 }, Size = { 180, 18 },
+  table.insert(graphics, { Type = "Label", Text = "Choose app", Position = { 36, 44 }, Size = { 170, 16 },
+    Color = UI.Dim, FontSize = 9, IsBold = true, HTextAlign = "Left" })
+  table.insert(graphics, { Type = "Label", Text = "Open", Position = { 214, 44 }, Size = { 120, 16 },
     Color = UI.Dim, FontSize = 9, IsBold = true, HTextAlign = "Left" })
   for i = 1, n do
     local y = top + (i - 1) * row
@@ -221,9 +276,39 @@ local function appsLayout(props)
     layout[AppKey(i, "Select")] = { PrettyName = string.format("Apps~App %02d~App", i), Style = "ComboBox",
       Position = { 36, y }, Size = { 170, 22 }, FontSize = 10 }
     button(layout, AppKey(i, "Launch"), string.format("Apps~App %02d~Open", i), "", 214, y, 120, 22)
-    layout[AppKey(i, "Name")] = { PrettyName = string.format("Apps~App %02d~Name", i), Style = "Text",
-      Position = { 342, y }, Size = { 120, 22 }, FontSize = 9 }
+    -- AppNNName has no place here: it is an output pin; the button shows the name.
   end
+  return layout, graphics
+end
+
+local function keyboardLayout()
+  local layout, graphics = {}, {}
+  local w, pad = 480, 8
+  local kw, kh, gap = 42, 36, 4
+  local top = 100
+  background(graphics, w, top + 5 * (kh + gap) + 40)
+  title(graphics, "APPLE TV KEYBOARD", pad, w)
+  label(graphics, "Text field", pad, 34, 80)
+  layout["KeyboardActive"] = { PrettyName = "Keyboard~Text Field Active", Style = "Led", Position = { 94, 35 }, Size = { 16, 16 } }
+  layout["KeyboardText"] = { PrettyName = "Keyboard~Current Text", Style = "Text", Position = { 118, 34 }, Size = { w - 126, 18 } }
+  label(graphics, "Type & Enter", pad, 62, 80)
+  field(layout, "KeyboardEntry", "Keyboard~Type and Enter", 94, 62, w - 102)
+  for r, row in ipairs(KEY_ROWS) do
+    for c, ch in ipairs(row) do
+      button(layout, key_control(ch), "Keyboard~Key " .. ch, ch, pad + (c - 1) * (kw + gap) + (r - 1) * 10,
+        top + (r - 1) * (kh + gap), kw, kh)
+    end
+  end
+  local y = top + 4 * (kh + gap)
+  layout["KeyShift"] = { PrettyName = "Keyboard~Shift", Style = "Button", Legend = "Shift", Position = { pad, y },
+    Size = { 80, kh }, Color = UI.Btn, FontSize = 11 }
+  button(layout, "KeySpace", "Keyboard~Space", "Space", pad + 86, y, 220, kh)
+  button(layout, "KeyBackspace", "Keyboard~Backspace", "Back", pad + 312, y, 70, kh)
+  button(layout, "KeyClear", "Keyboard~Clear", "Clear", pad + 388, y, 70, kh)
+  table.insert(graphics, {
+    Type = "Label", Text = "Types into the text field that is open on the Apple TV (search boxes, sign-in fields).",
+    Position = { pad, y + kh + 8 }, Size = { w - 2 * pad, 16 }, Color = UI.Dim, FontSize = 9, HTextAlign = "Center",
+  })
   return layout, graphics
 end
 
@@ -278,6 +363,7 @@ function GetControlLayout(props)
   local page = PageNames(props)[page_index]
   if page == "About" then return aboutLayout() end
   if page == "Remote" then return remoteLayout() end
+  if page == "Keyboard" then return keyboardLayout() end
   if page == "Apps" then return appsLayout(props) end
   return setupLayout()
 end
