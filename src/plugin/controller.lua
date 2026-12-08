@@ -45,7 +45,6 @@ M.FLAGS = { AvailPlay = 0x1, AvailPause = 0x2, AvailNext = 0x4, AvailPrevious = 
   AvailSkipForward = 0x200, AvailSkipBackward = 0x400 }
 
 local SKIP_SECONDS = 10.0
-local VOLUME_INTERVAL = 0.15
 
 -- Keyboard keys: control name -> character (letters follow KeyShift).
 M.KEYS = { KeySpace = " ", KeyDot = ".", KeyDash = "-", KeyUnderscore = "_", KeyAt = "@" }
@@ -376,27 +375,9 @@ function M.start(env)
     local c = opack.dict()
     c._mcc = code
     for _, kv in ipairs(args or {}) do c[kv[1]] = kv[2] end
-    session:request("_mcc", c, function(msg, err)
+    session:request("_mcc", c, function(_, err)
       if err then log(label .. " failed: " .. err) end
-      if msg and code == 5 and type(msg._c) == "table" and type(msg._c._vol) == "number" then
-        C.VolumeLevel.Value = math.floor(msg._c._vol * 100 + 0.5)
-      end
     end)
-  end
-
-  local function get_volume()
-    if flags & M.FLAGS.AvailVolume ~= 0 then mcc(5, nil, "volume read") end
-  end
-
-  -- Volume fader: at most one SetVolume per VOLUME_INTERVAL, the latest value.
-  local volume_pending, volume_waiting = nil, false
-  local function send_volume()
-    if volume_pending == nil then volume_waiting = false; return end
-    local v = volume_pending
-    volume_pending = nil
-    volume_waiting = true
-    mcc(6, { { "_vol", v / 100.0 } }, "volume")
-    after(VOLUME_INTERVAL, send_volume)
   end
 
   ------------------------------------------------------------ keyboard
@@ -446,7 +427,6 @@ function M.start(env)
     s:on_event("_iMC", function(content)
       if type(content) == "table" and math.type(content._mcF) == "integer" then
         show_flags(content._mcF)
-        get_volume()
       end
     end)
     s:on_event("_tiStarted", function(content)
@@ -741,14 +721,6 @@ function M.start(env)
   C.SkipForward.EventHandler = function() mcc(7, { { "_skpS", SKIP_SECONDS } }, "SkipForward") end
   for name, codes in pairs(M.MCC_HOLD) do
     C[name].EventHandler = function(ctl) mcc(ctl.Boolean and codes[1] or codes[2], nil, name) end
-  end
-  C.VolumeLevel.EventHandler = function(ctl)
-    if self.state ~= "ready" or not session then return log("volume ignored: not connected") end
-    if flags & M.FLAGS.AvailVolume == 0 then
-      return log("volume ignored: the Apple TV does not control the volume")
-    end
-    volume_pending = math.floor(ctl.Value + 0.5)
-    if not volume_waiting then send_volume() end
   end
 
   for name, ch in pairs(M.KEYS) do

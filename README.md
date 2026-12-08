@@ -9,7 +9,7 @@ Copy `dist/AppleTV-IP.qplug` to `Documents\QSC\Q-Sys Designer\Plugins` (or doubl
 
 ## Status
 
-Version 1.2.0: `dist/AppleTV-IP.qplug`. It finds an Apple TV on the network, pairs with the PIN shown on the TV, connects, and shows status (Setup page); sends the d-pad, OK, Menu, Home, Play/Pause, Previous, Next, skip ±10 s, rewind/fast-forward and volume, with a volume fader and available-control LEDs (Remote page); types into the Apple TV's text fields (Keyboard page); and opens apps from up to 50 buttons pre-filled from the apps installed on the Apple TV (Apps page). Setup and pairing steps are in [docs/SETUP.md](docs/SETUP.md).
+Version 1.2.1: `dist/AppleTV-IP.qplug`. It finds an Apple TV on the network, pairs with the PIN shown on the TV, connects, and shows status (Setup page); sends the d-pad, OK, Menu, Home, Play/Pause, Previous, Next, skip ±10 s, rewind/fast-forward and volume steps, with available-control LEDs (Remote page); types into the Apple TV's text fields (Keyboard page); and opens apps from up to 50 buttons pre-filled from the apps installed on the Apple TV (Apps page). Setup and pairing steps are in [docs/SETUP.md](docs/SETUP.md).
 
 ## Tested On
 
@@ -18,7 +18,7 @@ Version 1.2.0: `dist/AppleTV-IP.qplug`. It finds an Apple TV on the network, pai
 | Q-SYS Core | Core Nano, firmware 10.5.2-2611.001 |
 | Apple TV | Apple TV 4K (A2737, AppleTV14,1), tvOS 27.2.1 (24K157) |
 
-Confirmed on that hardware with 1.1.1 (Dec 6–7, 2026): discovery by IP address, PIN pairing from the plugin (about 12 s), Pair and Unpair, the plugin listed on the Apple TV as "The Q-SYS IP Plugin", reconnecting after a redeploy (about 0.5 s) and after a Core reboot, every key on the Remote page, and opening apps from the Apps page, pre-filled from the installed apps. A 24-hour run held steady: Lua compute about 0.9 % and memory about 22 % for the whole design. 1.2.0's Keyboard page and playback controls are tested against the fake Apple TV so far.
+Confirmed on that hardware with 1.1.1 (Dec 6–7, 2026): discovery by IP address, PIN pairing from the plugin (about 12 s), Pair and Unpair, the plugin listed on the Apple TV as "The Q-SYS IP Plugin", reconnecting after a redeploy (about 0.5 s) and after a Core reboot, every key on the Remote page, and opening apps from the Apps page, pre-filled from the installed apps. A 24-hour run held steady: Lua compute about 0.9 % and memory about 22 % for the whole design. 1.2.0's Keyboard page, skip and rewind/fast-forward were also confirmed on that hardware (Dec 8, 2026).
 
 Not yet tried on hardware: discovery by name over multicast, the Apple TV rebooting or changing address mid-session, more than one Apple TV in a design, and other Apple TV models and tvOS versions.
 

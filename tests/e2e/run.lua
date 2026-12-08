@@ -103,15 +103,12 @@ check("choosing an app in the dropdown updates the slot", C.App03Name.String == 
 -- Playback controls and availability.
 check("availability LEDs follow the Apple TV's flags",
   env.run(function() return C.AvailVolume.Boolean end, 5) and C.AvailPlay.Boolean and not C.AvailRewind.Boolean)
-check("volume level read from the Apple TV", env.run(function() return C.VolumeLevel.Value == 50 end, 5), tostring(C.VolumeLevel.Value))
 env.trigger("SkipForward")
 env.press("FastForward"); env.release("FastForward")
-env.set_value("VolumeLevel", 30)
-env.run(function() return fake_events():find("MCC 6 0.3") ~= nil end, 5)
+env.run(function() return fake_events():find("MCC 9") ~= nil end, 5)
 ev = fake_events()
 check("skip forward sends 10 s", ev:find("MCC 7 10.0") ~= nil, ev)
 check("fast forward begins and ends", ev:find("MCC 8") ~= nil and ev:find("MCC 9") ~= nil)
-check("volume fader sends the level", ev:find("MCC 6 0.3") ~= nil)
 
 -- Keyboard: no text field, then a focused one.
 env.trigger("KeyA")

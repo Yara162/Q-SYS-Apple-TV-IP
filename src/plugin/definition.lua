@@ -3,8 +3,8 @@
 -- Apple TV Remote uses): PIN pairing from the plugin, then the remote's keys. Runs entirely on the
 -- Core; no bridge PC, IR emitter or extra hardware.
 --
--- PAGES: Setup (status, discovery, pairing), Remote (keys, volume, track, skip, scrub, volume
---   level, available-control LEDs), Keyboard (types into the Apple TV's active text field), Apps
+-- PAGES: Setup (status, discovery, pairing), Remote (keys, volume, track, skip, scrub,
+--   available-control LEDs), Keyboard (types into the Apple TV's active text field), Apps
 --   (App Buttons slots that open apps, pre-filled from the apps installed on the Apple TV), About.
 -- DISCOVERY: by Apple TV name over mDNS, or by IP address.
 -- PAIRING: press Pair, type the PIN shown on the TV. Credentials are kept in the plugin and in
@@ -20,8 +20,8 @@
 
 PluginInfo = {
   Name = "Smart Spaces WI~Apple TV IP",
-  Version = "1.2.0",
-  BuildVersion = "1.2.0.0",
+  Version = "1.2.1",
+  BuildVersion = "1.2.1.0",
   -- No version in the Id: Designer matches placed instances to the installed plugin by Id, so a
   -- stable Id lets a new version update a design in place instead of needing a re-drag.
   Id = "smartspaces.appletv-ip",
@@ -124,8 +124,6 @@ function GetControls(props)
   for _, key in ipairs(HOLD_KEYS) do
     ctls[#ctls + 1] = { Name = key, ControlType = "Button", ButtonType = "Momentary", PinStyle = "Input", UserPin = true, Count = 1 }
   end
-  ctls[#ctls + 1] = { Name = "VolumeLevel", ControlType = "Knob", ControlUnit = "Integer", Min = 0, Max = 100,
-    PinStyle = "Both", UserPin = true, Count = 1 }
   for _, led in ipairs(AVAIL) do
     ctls[#ctls + 1] = { Name = led, ControlType = "Indicator", IndicatorType = "Led", PinStyle = "Output", UserPin = true, Count = 1 }
   end
@@ -213,7 +211,7 @@ end
 local function remoteLayout()
   local layout, graphics = {}, {}
   local w, pad = 400, 8
-  background(graphics, w, 508)
+  background(graphics, w, 478)
   title(graphics, "APPLE TV REMOTE", pad, w)
 
   local cx, cy, b = 170, 40, 60
@@ -238,22 +236,19 @@ local function remoteLayout()
   button(layout, "Rewind", "Playback~Rewind (hold)", "<<", 115, 350, 70, 36)
   button(layout, "FastForward", "Playback~Fast Forward (hold)", ">>", 215, 350, 70, 36)
   button(layout, "SkipForward", "Playback~Skip Forward 10 s", "+10 s", 290, 350, 70, 36)
-  label(graphics, "Volume level", pad, 398, 95)
-  layout["VolumeLevel"] = { PrettyName = "Playback~Volume Level", Style = "Fader", Position = { 108, 398 },
-    Size = { 230, 20 }, Color = UI.Btn }
   local led_names = { "Play", "Pause", "Previous", "Next", "Rewind", "FastForward", "SkipBackward", "SkipForward", "Volume" }
   local short = { "Play", "Pause", "Prev", "Next", "Rew", "FF", "Skip-", "Skip+", "Vol" }
-  table.insert(graphics, { Type = "Label", Text = "Available now:", Position = { pad, 430 }, Size = { w - 2 * pad, 14 },
+  table.insert(graphics, { Type = "Label", Text = "Available now:", Position = { pad, 398 }, Size = { w - 2 * pad, 14 },
     Color = UI.Dim, FontSize = 9, IsBold = true, HTextAlign = "Left" })
   for i, n in ipairs(led_names) do
     local x = pad + (i - 1) * 43
-    layout["Avail" .. n] = { PrettyName = "Playback~Available~" .. n, Style = "Led", Position = { x + 12, 446 }, Size = { 16, 16 } }
-    table.insert(graphics, { Type = "Label", Text = short[i], Position = { x, 464 }, Size = { 40, 14 },
+    layout["Avail" .. n] = { PrettyName = "Playback~Available~" .. n, Style = "Led", Position = { x + 12, 414 }, Size = { 16, 16 } }
+    table.insert(graphics, { Type = "Label", Text = short[i], Position = { x, 432 }, Size = { 40, 14 },
       Color = UI.Dim, FontSize = 8, HTextAlign = "Center" })
   end
   table.insert(graphics, {
     Type = "Label", Text = "Volume works when the Apple TV controls the TV or receiver (HDMI-CEC or IR).",
-    Position = { pad, 484 }, Size = { w - 2 * pad, 16 }, Color = UI.Dim, FontSize = 9, HTextAlign = "Center",
+    Position = { pad, 452 }, Size = { w - 2 * pad, 16 }, Color = UI.Dim, FontSize = 9, HTextAlign = "Center",
   })
   return layout, graphics
 end
@@ -261,13 +256,13 @@ end
 local function appsLayout(props)
   local layout, graphics = {}, {}
   local w, pad, n = 350, 8, app_count(props)
-  local top, row = 62, 30
+  local top, row = 78, 30
   background(graphics, w, top + n * row + 12)
   title(graphics, "APPLE TV APPS", pad, w)
-  button(layout, "RefreshApps", "Apps~Refresh Apps", "Refresh Apps", w - pad - 110, 30, 110, 22)
-  table.insert(graphics, { Type = "Label", Text = "Choose app", Position = { 36, 44 }, Size = { 170, 16 },
+  button(layout, "RefreshApps", "Apps~Refresh Apps", "Refresh Apps", w - pad - 110, 34, 110, 22)
+  table.insert(graphics, { Type = "Label", Text = "Choose app", Position = { 36, 60 }, Size = { 170, 16 },
     Color = UI.Dim, FontSize = 9, IsBold = true, HTextAlign = "Left" })
-  table.insert(graphics, { Type = "Label", Text = "Open", Position = { 214, 44 }, Size = { 120, 16 },
+  table.insert(graphics, { Type = "Label", Text = "Open", Position = { 214, 60 }, Size = { 120, 16 },
     Color = UI.Dim, FontSize = 9, IsBold = true, HTextAlign = "Left" })
   for i = 1, n do
     local y = top + (i - 1) * row
@@ -283,8 +278,10 @@ end
 
 local function keyboardLayout()
   local layout, graphics = {}, {}
-  local w, pad = 480, 8
-  local kw, kh, gap = 42, 36, 4
+  local pad = 8
+  local kw, kh, gap, stagger = 42, 36, 4, 10
+  -- Wide enough for the most staggered row (the last letter row), plus padding.
+  local w = pad + (#KEY_ROWS - 1) * stagger + 10 * kw + 9 * gap + pad
   local top = 100
   background(graphics, w, top + 5 * (kh + gap) + 40)
   title(graphics, "APPLE TV KEYBOARD", pad, w)
@@ -295,16 +292,16 @@ local function keyboardLayout()
   field(layout, "KeyboardEntry", "Keyboard~Type and Enter", 94, 62, w - 102)
   for r, row in ipairs(KEY_ROWS) do
     for c, ch in ipairs(row) do
-      button(layout, key_control(ch), "Keyboard~Key " .. ch, ch, pad + (c - 1) * (kw + gap) + (r - 1) * 10,
+      button(layout, key_control(ch), "Keyboard~Key " .. ch, ch, pad + (c - 1) * (kw + gap) + (r - 1) * stagger,
         top + (r - 1) * (kh + gap), kw, kh)
     end
   end
   local y = top + 4 * (kh + gap)
   layout["KeyShift"] = { PrettyName = "Keyboard~Shift", Style = "Button", Legend = "Shift", Position = { pad, y },
     Size = { 80, kh }, Color = UI.Btn, FontSize = 11 }
-  button(layout, "KeySpace", "Keyboard~Space", "Space", pad + 86, y, 220, kh)
-  button(layout, "KeyBackspace", "Keyboard~Backspace", "Back", pad + 312, y, 70, kh)
-  button(layout, "KeyClear", "Keyboard~Clear", "Clear", pad + 388, y, 70, kh)
+  button(layout, "KeySpace", "Keyboard~Space", "Space", pad + 86, y, w - 2 * pad - 86 - 2 * 76, kh)
+  button(layout, "KeyBackspace", "Keyboard~Backspace", "Back", w - pad - 2 * 76 + 6, y, 70, kh)
+  button(layout, "KeyClear", "Keyboard~Clear", "Clear", w - pad - 70, y, 70, kh)
   table.insert(graphics, {
     Type = "Label", Text = "Types into the text field that is open on the Apple TV (search boxes, sign-in fields).",
     Position = { pad, y + kh + 8 }, Size = { w - 2 * pad, 16 }, Color = UI.Dim, FontSize = 9, HTextAlign = "Center",

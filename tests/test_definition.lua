@@ -104,7 +104,27 @@ t.test("every key the controller handles exists as a control", function()
   for name in pairs(controller.KEYS) do t.ok(names[name], name) end
   for name in pairs(controller.FLAGS) do t.ok(names[name], name) end
   for _, n in ipairs({ "KeyShift", "KeyBackspace", "KeyClear", "KeyboardEntry", "KeyboardText", "KeyboardActive",
-    "SkipBack", "SkipForward", "Rewind", "FastForward", "VolumeLevel" }) do
+    "SkipBack", "SkipForward", "Rewind", "FastForward" }) do
     t.ok(names[n], n)
+  end
+end)
+
+t.test("every control and graphic stays inside its page's background", function()
+  load_definition()
+  for _, n in ipairs({ 0, 8, 50 }) do
+    for i, page in ipairs(GetPages(props(n))) do
+      local layout, graphics = GetControlLayout(props(n, i))
+      local bw, bh = graphics[1].Size[1], graphics[1].Size[2]
+      local function inside(what, pos, size)
+        t.ok(pos[1] >= 0 and pos[2] >= 0 and pos[1] + size[1] <= bw and pos[2] + size[2] <= bh,
+          string.format("%s on %s (%d apps) at %d,%d size %dx%d, background %dx%d",
+            what, page.name, n, pos[1], pos[2], size[1], size[2], bw, bh))
+      end
+      for name, e in pairs(layout) do inside(name, e.Position, e.Size) end
+      for j = 2, #graphics do
+        local g = graphics[j]
+        if g.Position and g.Size then inside(g.Text or g.Type, g.Position, g.Size) end
+      end
+    end
   end
 end)
