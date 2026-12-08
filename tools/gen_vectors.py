@@ -406,6 +406,73 @@ def gen_bplist():
     write("bplist", cases, "Python plistlib binary output (pyatv RTI payloads and an input archive)")
 
 
+# ---------------------------------------------------------------- MRP protobuf
+
+
+def music_set_state(title="Acid Pogo (feat. Sofiloud)", state=1, elapsed=29.698187047):
+    """A SET_STATE message shaped like the tvOS 27.2.1 capture's Apple Music one."""
+    from pyatv.protocols.mrp import messages, protobuf as pb
+    msg = messages.create(pb.ProtocolMessage.SET_STATE_MESSAGE)
+    msg.uniqueIdentifier = "179FCFF6-772C-4A25-9ECC-70DBA7ED8DA0"
+    inner = pb.extract_inner(msg)
+    for cmd, enabled in ((pb.CommandInfo_pb2.SeekToPlaybackPosition, True), (pb.CommandInfo_pb2.NextTrack, True),
+                         (pb.CommandInfo_pb2.TogglePlayPause, True), (pb.CommandInfo_pb2.SkipForward, False)):
+        c = inner.supportedCommands.supportedCommands.add()
+        c.command = cmd
+        c.enabled = enabled
+    rep = inner.supportedCommands.supportedCommands.add()
+    rep.command = pb.CommandInfo_pb2.ChangeRepeatMode
+    rep.enabled = True
+    rep.repeatMode = pb.RepeatMode.Off
+    shu = inner.supportedCommands.supportedCommands.add()
+    shu.command = pb.CommandInfo_pb2.ChangeShuffleMode
+    shu.enabled = True
+    shu.shuffleMode = pb.ShuffleMode.Songs
+    item = inner.playbackQueue.contentItems.add()
+    item.identifier = "T9SWJRMan::rL5cNctRi"
+    md = item.metadata
+    md.title = title
+    md.albumName = "Acid Pogo (feat. Sofiloud) - Single"
+    md.trackArtistName = "Steve Aoki & Reinier Zonneveld"
+    md.duration = 122.32394557823129
+    md.elapsedTime = elapsed
+    md.genre = "Techno"
+    md.playbackRate = 1.0 if state == 1 else 0.0
+    md.elapsedTimeTimestamp = 818387898.642222
+    md.nowPlayingInfoData = b"bplist00" + b"\x00" * 6000  # a big blob to skip
+    inner.playbackQueue.location = 0
+    inner.displayName = "Music"
+    inner.playbackState = state
+    inner.playerPath.origin.displayName = "Apple TV"
+    inner.playerPath.client.bundleIdentifier = "com.apple.TVMusic"
+    inner.playerPath.player.identifier = "Music"
+    inner.playerPath.player.displayName = "Music"
+    return msg
+
+
+def gen_protobuf():
+    from pyatv.protocols.mrp import messages, protobuf as pb
+    from pyatv.settings import InfoSettings
+    cases = []
+    info = InfoSettings()
+    info.name = "The Q-SYS IP Plugin"
+    info.os_build = "18G82"
+    dev = messages.device_information(info, "0a0b0c0d-1111-2222-3333-444455556666")
+    dev.uniqueIdentifier = "00000000-0000-0000-0000-000000000001"
+    cases.append({"kind": "device_info", "packed": dev.SerializeToString()})
+    seek = messages.seek_to_position(42.5)
+    seek.uniqueIdentifier = "00000000-0000-0000-0000-000000000002"
+    cases.append({"kind": "seek", "packed": seek.SerializeToString()})
+    st = messages.set_connection_state()
+    st.uniqueIdentifier = "00000000-0000-0000-0000-000000000003"
+    cases.append({"kind": "connection_state", "packed": st.SerializeToString()})
+    cfg = messages.client_updates_config()
+    cfg.uniqueIdentifier = "00000000-0000-0000-0000-000000000004"
+    cases.append({"kind": "updates_config", "packed": cfg.SerializeToString()})
+    cases.append({"kind": "set_state", "packed": music_set_state().SerializeToString()})
+    write("protobuf", cases, "pyatv 0.18.0 protobuf serialisation of MRP messages")
+
+
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     gen_hkdf()
@@ -418,6 +485,7 @@ def main():
     gen_opack()
     gen_mdns()
     gen_bplist()
+    gen_protobuf()
 
 
 if __name__ == "__main__":
