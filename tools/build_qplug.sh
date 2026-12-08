@@ -26,12 +26,19 @@ lua5.3 tools/bundle.lua "$TMP" src/plugin/main.lua \
   codec.opack=src/codec/opack.lua \
   codec.frame=src/codec/frame.lua \
   codec.bplist=src/codec/bplist.lua \
+  codec.protobuf=src/codec/protobuf.lua \
   net.mdns=src/net/mdns.lua \
   companion.credentials=src/companion/credentials.lua \
   companion.pairing=src/companion/pairing.lua \
   companion.session=src/companion/session.lua \
   companion.keyboard=src/companion/keyboard.lua \
+  airplay.hap=src/airplay/hap.lua \
+  airplay.http=src/airplay/http.lua \
+  airplay.datastream=src/airplay/datastream.lua \
+  airplay.mrp=src/airplay/mrp.lua \
+  airplay.connection=src/airplay/connection.lua \
   plugin.apps=src/plugin/apps.lua \
+  plugin.nowplaying=src/plugin/nowplaying.lua \
   plugin.controller=src/plugin/controller.lua > /dev/null
 LOGO=$(base64 -w0 assets/smartspaces-logo-card.png)
 {

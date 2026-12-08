@@ -25,6 +25,7 @@ local credentials = require("companion.credentials")
 local tlv8 = require("codec.tlv8")
 local apps_mod = require("plugin.apps")
 local keyboard = require("companion.keyboard")
+local nowplaying = require("plugin.nowplaying")
 
 local M = {}
 
@@ -160,6 +161,16 @@ function M.start(env)
 
   local sock, reader, udp
   local session, setup, verify
+  local found -- {ip, port, name}: the Apple TV discovery found
+
+  -- Now Playing over AirPlay (only with the Now Playing property on).
+  local np = nowplaying.new({
+    env = env, Controls = C, log = log, storage_key = storage_key,
+    read_file = read_file, write_file = write_file,
+    remove_file = function(path) if env.os and env.os.remove then pcall(env.os.remove, path) end end,
+    target = function() return found end,
+    ready = function() return self.state == "ready" end,
+  })
 
   local function after(delay, fn)
     local g = self.generation
@@ -187,6 +198,7 @@ function M.start(env)
     close_socket()
     session, setup, verify = nil, nil, nil
     if self.clear_feedback then self.clear_feedback() end
+    np:stop()
   end
 
   local function write(bytes)
@@ -208,8 +220,6 @@ function M.start(env)
   end
 
   ------------------------------------------------------------ discovery
-
-  local found -- {ip, port, name}
 
   local function on_mdns(_, packet)
     if self.state ~= "discovering" then return end
@@ -445,6 +455,7 @@ function M.start(env)
     C.Connected.Boolean = true
     C.Connected.Value = 1
     fetch_apps()
+    np:start()
   end
 
   -- Run the startup requests one after another, as pyatv does.
@@ -575,7 +586,8 @@ function M.start(env)
       local ok, err = setup:on_m2(msg)
       if not ok then return pair_fail(err) end
       self.pair_step = "pin"
-      status(S.INITIALIZING, "Pairing… enter the PIN shown on the TV")
+      status(S.INITIALIZING, np.enabled and "Pairing… enter PIN 1 of 2 shown on the TV"
+        or "Pairing… enter the PIN shown on the TV")
       if C.PIN.String:match("^%d%d%d%d$") and self.pin_ready then self.submit_pin() end
     elseif state == 4 then
       local ok, err = setup:on_m4(msg)
@@ -587,6 +599,7 @@ function M.start(env)
         save(creds)
         log("paired")
         reset()
+        if np.enabled then return self.pair_airplay() end
         self.pairing = false
         self.state = "idle"
         self.connect_now()
@@ -606,6 +619,21 @@ function M.start(env)
         if not ok then fail("session error: " .. tostring(session and session.err), true) end
       end, function(e) fail("session error: " .. tostring(e), true) end)
     end
+  end
+
+  -- Step 2 of 2 with Now Playing on: pair AirPlay on the same Apple TV.
+  function self.pair_airplay()
+    self.state = "pairing_airplay"
+    C.PIN.String = ""
+    status(S.INITIALIZING, "Pairing… starting step 2 of 2")
+    np:pair(function()
+      status(S.INITIALIZING, "Pairing… enter PIN 2 of 2 shown on the TV")
+    end, function(ok, err)
+      self.pairing = false
+      self.state = "idle"
+      if not ok then log("Now Playing pairing failed: " .. tostring(err)) end
+      self.connect_now()
+    end)
   end
 
   function self.submit_pin()
@@ -736,12 +764,21 @@ function M.start(env)
 
   C.Pair.EventHandler = function() start_pairing() end
   C.PIN.EventHandler = function()
+    if self.state == "pairing_airplay" then
+      local pin = C.PIN.String:match("^%s*(%d%d%d%d)%s*$")
+      if pin and np:pin(pin) then
+        C.PIN.String = ""
+        status(S.INITIALIZING, "Pairing… working, step 2 of 2 (about 15 s)")
+      end
+      return
+    end
     self.pin_ready = true
     self.submit_pin()
   end
   C.Unpair.EventHandler = function()
     reset()
     save(nil)
+    np:unpair()
     self.state = "idle"
     status(S.COMPROMISED, "Not paired")
   end

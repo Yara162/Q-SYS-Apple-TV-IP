@@ -4,12 +4,18 @@
 -- Core; no bridge PC, IR emitter or extra hardware.
 --
 -- PAGES: Setup (status, discovery, pairing), Remote (keys, volume, track, skip, scrub,
---   available-control LEDs), Keyboard (types into the Apple TV's active text field), Apps
---   (App Buttons slots that open apps, pre-filled from the apps installed on the Apple TV), About.
+--   available-control LEDs), Now Playing (with the Now Playing property: app, title, artist,
+--   album, genre, state, position and seek bar, repeat, shuffle), Keyboard (types into the Apple
+--   TV's active text field), Apps (App Buttons slots that open apps, pre-filled from the apps
+--   installed on the Apple TV), About.
 -- DISCOVERY: by Apple TV name over mDNS, or by IP address.
--- PAIRING: press Pair, type the PIN shown on the TV. Credentials are kept in the plugin and in
---   media/AppleTV-IP/ on the Core, so they survive a redeploy.
--- SCOPE: no Sleep button (commission Apple TVs to never sleep), no AirPlay, no Siri audio.
+-- PAIRING: press Pair, type the PIN shown on the TV (with Now Playing on, a second PIN follows
+--   for AirPlay). Credentials are kept in the plugin and in media/AppleTV-IP/ on the Core, so
+--   they survive a redeploy.
+-- NOW PLAYING: read over AirPlay 2's remote-control channel (MRP), as the iPhone does; no
+--   audio or video is streamed.
+-- SCOPE: no Sleep button (commission Apple TVs to never sleep), no AirPlay streaming, no Siri
+--   audio.
 --
 -- Made by YZ at the SmartSpaces programming department. Provided as-is, without warranty.
 -- Copyright (c) 2026 YZ, SmartSpaces. MIT License: see LICENSE, or the plugin's About page.
@@ -20,12 +26,12 @@
 
 PluginInfo = {
   Name = "Smart Spaces WI~Apple TV IP",
-  Version = "1.2.1",
-  BuildVersion = "1.2.1.0",
+  Version = "1.3.0",
+  BuildVersion = "1.3.0.0",
   -- No version in the Id: Designer matches placed instances to the installed plugin by Id, so a
   -- stable Id lets a new version update a design in place instead of needing a re-drag.
   Id = "smartspaces.appletv-ip",
-  Description = "Apple TV control over the network (Companion protocol): PIN pairing from the panel, remote keys, status. No bridge or IR needed. MIT License.",
+  Description = "Apple TV control over the network (Companion protocol): PIN pairing from the panel, remote keys, keyboard, apps, and Now Playing over AirPlay. No bridge or IR needed. MIT License.",
   Author = "Smart Spaces WI",
   Manufacturer = "Apple",
   ShowDebug = true,
@@ -52,12 +58,15 @@ local function prop(props, name, default)
 end
 
 local function app_count(props) return prop(props, "App Buttons", 8) end
+local function now_playing(props) return prop(props, "Now Playing", false) == true end
 
 -- Slot control names, two-digit like the Hue plugin's so the pins sort.
 function AppKey(i, field) return string.format("App%02d%s", i, field) end
 
 function PageNames(props)
-  local pages = { "Setup", "Remote", "Keyboard" }
+  local pages = { "Setup", "Remote" }
+  if now_playing(props) then pages[#pages + 1] = "Now Playing" end
+  pages[#pages + 1] = "Keyboard"
   if app_count(props) > 0 then pages[#pages + 1] = "Apps" end
   pages[#pages + 1] = "About"
   return pages
@@ -74,6 +83,7 @@ end
 function GetProperties()
   return {
     { Name = "App Buttons", Type = "integer", Min = 0, Max = MAX_APPS, Value = 8 },
+    { Name = "Now Playing", Type = "boolean", Value = false },
     { Name = "Debug Output", Type = "enum", Choices = { "Off", "On" }, Value = "Off" },
   }
 end
@@ -101,6 +111,11 @@ local KEY_ROWS = {
   { "A", "S", "D", "F", "G", "H", "J", "K", "L", "@" },
   { "Z", "X", "C", "V", "B", "N", "M", ".", "-", "_" },
 }
+-- Now Playing outputs and buttons (with the Now Playing property on).
+NP_TEXT = { "NPStatus", "NPApp", "NPTitle", "NPArtist", "NPAlbum", "NPGenre", "NPState", "NPPosition",
+  "NPDuration", "NPRepeat", "NPShuffle" }
+NP_BUTTONS = { "NPPlayPause", "NPPrevious", "NPNext", "NPRepeatButton", "NPShuffleButton" }
+
 local KEY_NAMES = { ["@"] = "KeyAt", ["."] = "KeyDot", ["-"] = "KeyDash", ["_"] = "KeyUnderscore" }
 local function key_control(ch) return KEY_NAMES[ch] or ("Key" .. ch) end
 
@@ -126,6 +141,17 @@ function GetControls(props)
   end
   for _, led in ipairs(AVAIL) do
     ctls[#ctls + 1] = { Name = led, ControlType = "Indicator", IndicatorType = "Led", PinStyle = "Output", UserPin = true, Count = 1 }
+  end
+  if now_playing(props) then
+    ctls[#ctls + 1] = { Name = "AirPlayCredentials", ControlType = "Text", PinStyle = "Both", UserPin = true, Count = 1 }
+    ctls[#ctls + 1] = { Name = "NowPlayingConnected", ControlType = "Indicator", IndicatorType = "Led", PinStyle = "Output", UserPin = true, Count = 1 }
+    for _, name in ipairs(NP_TEXT) do
+      ctls[#ctls + 1] = { Name = name, ControlType = "Indicator", IndicatorType = "Text", PinStyle = "Output", UserPin = true, Count = 1 }
+    end
+    ctls[#ctls + 1] = { Name = "NPProgress", ControlType = "Knob", ControlUnit = "Integer", Min = 0, Max = 1000, PinStyle = "Both", UserPin = true, Count = 1 }
+    for _, name in ipairs(NP_BUTTONS) do
+      ctls[#ctls + 1] = { Name = name, ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
+    end
   end
   ctls[#ctls + 1] = { Name = "KeyboardActive", ControlType = "Indicator", IndicatorType = "Led", PinStyle = "Output", UserPin = true, Count = 1 }
   ctls[#ctls + 1] = { Name = "KeyboardText", ControlType = "Indicator", IndicatorType = "Text", PinStyle = "Output", UserPin = true, Count = 1 }
@@ -184,10 +210,10 @@ local function button(layout, name, pretty, legend, x, y, w, h)
     Color = UI.Btn, FontSize = 11 }
 end
 
-local function setupLayout()
+local function setupLayout(props)
   local layout, graphics = {}, {}
   local w, pad = 400, 8
-  background(graphics, w, 180)
+  background(graphics, w, now_playing(props) and 204 or 180)
   title(graphics, "APPLE TV SETUP", pad, w)
 
   label(graphics, "Status", pad, 34, 90)
@@ -205,6 +231,50 @@ local function setupLayout()
   button(layout, "Unpair", "Pairing~Unpair", "Unpair", 305, 112, 70, 22)
   label(graphics, "Credentials", pad, 144, 90)
   field(layout, "Credentials", "Pairing~Credentials", 105, 144, 270)
+  if now_playing(props) then
+    label(graphics, "AirPlay creds", pad, 174, 90)
+    field(layout, "AirPlayCredentials", "Pairing~AirPlay Credentials", 105, 174, 240)
+    layout["NowPlayingConnected"] = { PrettyName = "Now Playing~Connected", Style = "Led", Position = { 355, 174 }, Size = { 18, 18 } }
+  end
+  return layout, graphics
+end
+
+local function nowPlayingLayout()
+  local layout, graphics = {}, {}
+  local w, pad = 400, 8
+  background(graphics, w, 300)
+  title(graphics, "APPLE TV NOW PLAYING", pad, w)
+  local rows = { { "NPApp", "App" }, { "NPTitle", "Title" }, { "NPArtist", "Artist" }, { "NPAlbum", "Album" },
+    { "NPGenre", "Genre" }, { "NPState", "State" } }
+  for i, r in ipairs(rows) do
+    local y = 34 + (i - 1) * 22
+    label(graphics, r[2], pad, y, 70)
+    layout[r[1]] = { PrettyName = "Now Playing~" .. r[2], Style = "Text", Position = { 85, y }, Size = { w - 85 - pad, 18 },
+      Color = UI.Readout, FontSize = 11, HTextAlign = "Left" }
+  end
+  label(graphics, "Repeat", pad, 166, 70)
+  layout["NPRepeat"] = { PrettyName = "Now Playing~Repeat", Style = "Text", Position = { 85, 166 }, Size = { 100, 18 },
+    Color = UI.Readout, FontSize = 11, HTextAlign = "Left" }
+  label(graphics, "Shuffle", 195, 166, 70)
+  layout["NPShuffle"] = { PrettyName = "Now Playing~Shuffle", Style = "Text", Position = { 272, 166 }, Size = { w - 272 - pad, 18 },
+    Color = UI.Readout, FontSize = 11, HTextAlign = "Left" }
+
+  layout["NPPosition"] = { PrettyName = "Now Playing~Position", Style = "Text", Position = { pad, 196 }, Size = { 60, 18 },
+    Color = UI.Readout, FontSize = 10, HTextAlign = "Right" }
+  layout["NPProgress"] = { PrettyName = "Now Playing~Seek", Style = "Fader", Position = { 74, 196 }, Size = { w - 148, 18 } }
+  layout["NPDuration"] = { PrettyName = "Now Playing~Duration", Style = "Text", Position = { w - pad - 60, 196 }, Size = { 60, 18 },
+    Color = UI.Readout, FontSize = 10, HTextAlign = "Left" }
+
+  local bw, gap = 72, 5
+  local x0 = (w - (5 * bw + 4 * gap)) // 2
+  local buttons = { { "NPPrevious", "Previous", "Prev" }, { "NPPlayPause", "Play/Pause", "Play/Pause" },
+    { "NPNext", "Next", "Next" }, { "NPRepeatButton", "Repeat", "Repeat" }, { "NPShuffleButton", "Shuffle", "Shuffle" } }
+  for i, b in ipairs(buttons) do
+    button(layout, b[1], "Now Playing~" .. b[2], b[3], x0 + (i - 1) * (bw + gap), 226, bw, 34)
+  end
+  label(graphics, "Status", pad, 272, 70)
+  layout["NPStatus"] = { PrettyName = "Now Playing~Status", Style = "Text", Position = { 85, 272 }, Size = { w - 85 - pad, 18 },
+    Color = UI.Dim, FontSize = 10, HTextAlign = "Left" }
   return layout, graphics
 end
 
@@ -362,7 +432,8 @@ function GetControlLayout(props)
   if page == "Remote" then return remoteLayout() end
   if page == "Keyboard" then return keyboardLayout() end
   if page == "Apps" then return appsLayout(props) end
-  return setupLayout()
+  if page == "Now Playing" then return nowPlayingLayout() end
+  return setupLayout(props)
 end
 
 if Controls then
@@ -1545,6 +1616,8 @@ __modules["crypto.aead"] = function(require) -- src/crypto/aead.lua
 --                                               a bad tag)
 --   aead.label_nonce("PS-Msg05")             -> "\0\0\0\0PS-Msg05"
 --       pairing messages (pyatv Chacha20Cipher8byteNonce)
+--   aead.hap_nonce(n)                        -> 4 zero bytes, then n as 8
+--       bytes little-endian; AirPlay 2 HAP blocks (airplay/hap.lua)
 --   aead.counter_nonce(n)                    -> 8-byte little-endian n, then
 --       4 zero bytes; encrypted session frames (pyatv Chacha20Cipher with
 --       nonce_length=12: the counter as a 12-byte little-endian integer)
@@ -1658,6 +1731,12 @@ end
 
 function M.counter_nonce(n)
   return string.pack("<I8", n) .. "\0\0\0\0"
+end
+
+-- HAP (AirPlay 2) blocks: 4 zero bytes, then the 8-byte little-endian
+-- counter (pyatv Chacha20Cipher with an 8-byte nonce).
+function M.hap_nonce(n)
+  return "\0\0\0\0" .. string.pack("<I8", n)
 end
 
 return M
@@ -3612,6 +3691,158 @@ return M
 
 end
 
+__modules["codec.protobuf"] = function(require) -- src/codec/protobuf.lua
+-- Protocol Buffers wire format, schemaless, for the MRP messages carried over
+-- AirPlay 2. Field numbers come from pyatv's .proto files (see airplay/mrp.lua).
+--
+--   protobuf.decode(bytes) -> fields | nil, err
+--     fields[n] is the list of raw values seen for field n, in order:
+--     varint -> integer (64-bit two's complement, as Lua 5.3 integers wrap)
+--     fixed64 -> 8-byte string, fixed32 -> 4-byte string (see double/float)
+--     length-delimited -> string (a submessage, bytes or text; decode on use)
+--     Large length-delimited fields are skipped with one string.sub, so an
+--     unknown multi-KB blob costs a handful of VM instructions.
+--
+--   Helpers take decoded fields and a field number and return the LAST value
+--   (protobuf's rule for repeated scalars in a singular field), or nil:
+--     str, int, bool, double, float, msg (decodes the submessage), all (list).
+--
+--   protobuf.encode({ {n, kind, value}, ... }) -> bytes, fields in list order.
+--     kind: "varint" (integer or boolean), "string"/"bytes", "double",
+--     "float", "msg" (value is a list for encode, or already-encoded bytes).
+
+local M = {}
+
+local byte, char, sub, unpack, pack = string.byte, string.char, string.sub, string.unpack, string.pack
+
+local function read_varint(data, pos)
+  local result, shift = 0, 0
+  for i = pos, pos + 9 do
+    local b = byte(data, i)
+    if not b then return nil, "protobuf: truncated varint" end
+    result = result | ((b & 0x7F) << shift)
+    if b < 0x80 then return result, i + 1 end
+    shift = shift + 7
+  end
+  return nil, "protobuf: varint too long"
+end
+M.read_varint = read_varint
+
+function M.decode(data)
+  local fields, pos, len = {}, 1, #data
+  while pos <= len do
+    local key, err = read_varint(data, pos)
+    if not key then return nil, err end
+    pos = err
+    local n, wire = key >> 3, key & 7
+    if n == 0 then return nil, "protobuf: field number 0" end
+    local value
+    if wire == 0 then
+      value, err = read_varint(data, pos)
+      if not value then return nil, err end
+      pos = err
+    elseif wire == 2 then
+      local size
+      size, err = read_varint(data, pos)
+      if not size then return nil, err end
+      pos = err
+      if size < 0 or pos + size - 1 > len then return nil, "protobuf: truncated field " .. n end
+      value = sub(data, pos, pos + size - 1)
+      pos = pos + size
+    elseif wire == 1 or wire == 5 then
+      local size = wire == 1 and 8 or 4
+      if pos + size - 1 > len then return nil, "protobuf: truncated field " .. n end
+      value = sub(data, pos, pos + size - 1)
+      pos = pos + size
+    else
+      return nil, "protobuf: unsupported wire type " .. wire
+    end
+    local list = fields[n]
+    if list then list[#list + 1] = value else fields[n] = { value } end
+  end
+  return fields
+end
+
+local function last(fields, n)
+  local list = fields and fields[n]
+  return list and list[#list]
+end
+
+function M.str(fields, n)
+  local v = last(fields, n)
+  return type(v) == "string" and v or nil
+end
+
+function M.int(fields, n)
+  local v = last(fields, n)
+  return math.type(v) == "integer" and v or nil
+end
+
+function M.bool(fields, n)
+  local v = M.int(fields, n)
+  if v == nil then return nil end
+  return v ~= 0
+end
+
+function M.double(fields, n)
+  local v = last(fields, n)
+  if type(v) == "string" and #v == 8 then return (unpack("<d", v)) end
+  return nil
+end
+
+function M.float(fields, n)
+  local v = last(fields, n)
+  if type(v) == "string" and #v == 4 then return (unpack("<f", v)) end
+  return nil
+end
+
+-- Decodes the last occurrence of submessage n; nil if absent or malformed.
+function M.msg(fields, n)
+  local v = last(fields, n)
+  if type(v) ~= "string" then return nil end
+  return (M.decode(v))
+end
+
+function M.all(fields, n)
+  return fields and fields[n] or {}
+end
+
+local function varint(v)
+  local out = {}
+  repeat
+    local b = v & 0x7F
+    v = v >> 7 -- logical shift: negative values take 10 bytes, as protobuf does
+    out[#out + 1] = v ~= 0 and (b | 0x80) or b
+  until v == 0
+  return char(table.unpack(out))
+end
+M.varint = varint
+
+function M.encode(items)
+  local out = {}
+  for _, item in ipairs(items) do
+    local n, kind, value = item[1], item[2], item[3]
+    if kind == "varint" then
+      if value == true then value = 1 elseif value == false then value = 0 end
+      out[#out + 1] = varint(n << 3) .. varint(math.tointeger(value))
+    elseif kind == "double" then
+      out[#out + 1] = varint((n << 3) | 1) .. pack("<d", value)
+    elseif kind == "float" then
+      out[#out + 1] = varint((n << 3) | 5) .. pack("<f", value)
+    elseif kind == "string" or kind == "bytes" or kind == "msg" then
+      if type(value) == "table" then value = M.encode(value) end
+      out[#out + 1] = varint((n << 3) | 2) .. varint(#value) .. value
+    else
+      error("protobuf: unknown kind " .. tostring(kind))
+    end
+  end
+  return table.concat(out)
+end
+
+return M
+
+end
+
 __modules["net.mdns"] = function(require) -- src/net/mdns.lua
 -- Minimal DNS / mDNS for finding Apple TVs' Companion service.
 --
@@ -3844,6 +4075,13 @@ __modules["companion.pairing"] = function(require) -- src/companion/pairing.lua
 --
 -- M5 carries our display name (TLV 0x11, an OPACK {name = ...}), which the
 -- Apple TV shows under Settings > Remotes and Devices.
+--
+-- AirPlay 2 uses the same exchange over HTTP (pyatv
+-- protocols/airplay/auth/hap.py): pairing.setup({ airplay = true }) and
+-- pairing.verify(creds, { airplay = true }) produce and accept raw TLV8
+-- bodies instead of frames, and the verify keeps the shared secret for
+--   v:derive_task(salt, out_info, in_info) -> task: { out, in } keys
+-- (HKDF-SHA512, as pyatv's verify2) for the control and channel connections.
 
 local task = require("task")
 local srp = require("crypto.srp")
@@ -3887,8 +4125,10 @@ local function auth_frame(frame_type, tlv_items, extra_key, extra_value)
   return frame.header(frame_type, #payload) .. payload
 end
 
--- The TLV8 pairing data of a received message, or nil, err.
+-- The TLV8 pairing data of a received message (an OPACK dict, or for AirPlay
+-- the raw TLV8 body), or nil, err.
 local function pairing_data(msg)
+  if type(msg) == "string" then return tlv8.decode(msg) end
   local pd = type(msg) == "table" and msg._pd
   if opack.kind(pd) ~= "bytes" then return nil, "no pairing data in message" end
   local items, err = tlv8.decode(pd.data)
@@ -3912,17 +4152,23 @@ local function uuid()
   return s:sub(1, 8) .. "-" .. s:sub(9, 12) .. "-" .. s:sub(13, 16) .. "-" .. s:sub(17, 20) .. "-" .. s:sub(21, 32)
 end
 
+-- A message to send: a Companion auth frame, or for AirPlay the TLV8 alone.
+local function wrap(self, frame_type, tlv_items, extra_key, extra_value)
+  if self.airplay then return tlv8.encode(tlv_items) end
+  return auth_frame(frame_type, tlv_items, extra_key, extra_value)
+end
+
 ---------------------------------------------------------------- pair-setup
 
 local Setup = {}
 Setup.__index = Setup
 
-function M.setup()
-  return setmetatable({}, Setup)
+function M.setup(opts)
+  return setmetatable({ airplay = opts and opts.airplay }, Setup)
 end
 
 function Setup:m1()
-  return auth_frame(frame.T.ps_start, { { T.method, "\0" }, { T.state, "\1" } }, "_pwTy", 1)
+  return wrap(self, frame.T.ps_start, { { T.method, "\0" }, { T.state, "\1" } }, "_pwTy", 1)
 end
 
 function Setup:on_m2(msg)
@@ -3952,7 +4198,7 @@ function Setup:m3_task(pin)
           self.err = self.client.err or "SRP failed"
           return false
         end
-        return auth_frame(frame.T.ps_next, {
+        return wrap(self, frame.T.ps_next, {
           { T.state, "\3" },
           { T.public_key, self.client:public_key() },
           { T.proof, m1 },
@@ -3995,7 +4241,7 @@ function Setup:m5_task()
           { T.name, opack.encode(name) },
         })
         local encrypted = aead.seal(self.session_key, aead.label_nonce("PS-Msg05"), inner)
-        return auth_frame(frame.T.ps_next, { { T.state, "\5" }, { T.encrypted_data, encrypted } }, "_pwTy", 1)
+        return wrap(self, frame.T.ps_next, { { T.state, "\5" }, { T.encrypted_data, encrypted } }, "_pwTy", 1)
       end, AEAD + CODEC },
   })
 end
@@ -4042,8 +4288,8 @@ end
 local Verify = {}
 Verify.__index = Verify
 
-function M.verify(creds)
-  return setmetatable({ creds = creds }, Verify)
+function M.verify(creds, opts)
+  return setmetatable({ creds = creds, airplay = opts and opts.airplay }, Verify)
 end
 
 function Verify:m1_task()
@@ -4052,7 +4298,7 @@ function Verify:m1_task()
     function() return x25519.public_key_task(self.secret) end,
     { function(pub)
         self.public = pub
-        return auth_frame(frame.T.pv_start, { { T.state, "\1" }, { T.public_key, pub } }, "_auTy", 4)
+        return wrap(self, frame.T.pv_start, { { T.state, "\1" }, { T.public_key, pub } }, "_auTy", 4)
       end, CODEC },
   })
 end
@@ -4078,6 +4324,7 @@ function Verify:m2_task(msg)
     function() return x25519.shared_task(self.secret, atv_public) end,
     { function(result)
         shared = result
+        self.shared = shared
         key = hkdf.key("Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info", shared)
       end, HKDF },
     { function()
@@ -4107,14 +4354,22 @@ function Verify:m2_task(msg)
         self.m3_enc = aead.seal(key, aead.label_nonce("PV-Msg03"), inner)
       end, AEAD + CODEC },
     { function()
-        if self.err then return end
+        if self.err or self.airplay then return end
         self.out_key = hkdf.key("", "ClientEncrypt-main", shared)
       end, HKDF },
     { function()
         if self.err then return false end
-        self.in_key = hkdf.key("", "ServerEncrypt-main", shared)
-        return auth_frame(frame.T.pv_next, { { T.state, "\3" }, { T.encrypted_data, self.m3_enc } })
+        if not self.airplay then self.in_key = hkdf.key("", "ServerEncrypt-main", shared) end
+        return wrap(self, frame.T.pv_next, { { T.state, "\3" }, { T.encrypted_data, self.m3_enc } })
       end, HKDF + CODEC },
+  })
+end
+
+function Verify:derive_task(salt, out_info, in_info)
+  local keys = {}
+  return task.seq({
+    { function() keys.out = hkdf.key(salt, out_info, self.shared) end, HKDF },
+    { function() keys["in"] = hkdf.key(salt, in_info, self.shared); return keys end, HKDF },
   })
 end
 
@@ -4408,6 +4663,1060 @@ return M
 
 end
 
+__modules["airplay.hap"] = function(require) -- src/airplay/hap.lua
+-- HAP framing for AirPlay 2 connections after pair-verify (pyatv
+-- auth/hap_session.py): plaintext goes in blocks of at most 1024 bytes, each
+-- sent as a 2-byte little-endian length (also the AAD), then the
+-- ChaCha20-Poly1305 ciphertext and tag. Each direction counts its blocks
+-- from 0 (aead.hap_nonce).
+--
+--   local h = hap.new(out_key, in_key)
+--   h:seal(plain) -> bytes          outgoing data, sealed at once (requests
+--                                   and commands are small)
+--   h:seal_task(plain) -> task      the same, as a task: bytes
+--   h:receive_task(bytes) -> task   buffer incoming bytes and decrypt every
+--                                   complete block; result: the plaintext
+--                                   ("" if no block is complete yet), or
+--                                   false if a block fails authentication.
+--                                   Call in arrival order: counters are taken
+--                                   when the task is made.
+--   h:buffered() -> bytes waiting for the rest of a block
+
+local task = require("task")
+local aead = require("crypto.aead")
+
+local M = {}
+
+M.BLOCK = 1024
+local TAG = 16
+
+local Hap = {}
+Hap.__index = Hap
+
+function M.new(out_key, in_key)
+  return setmetatable({ out_key = out_key, in_key = in_key, out_n = 0, in_n = 0, buf = "" }, Hap)
+end
+
+function Hap:seal(plain)
+  local out = {}
+  for pos = 1, #plain, M.BLOCK do
+    local block = plain:sub(pos, pos + M.BLOCK - 1)
+    local aad = string.pack("<I2", #block)
+    out[#out + 1] = aad .. aead.seal(self.out_key, aead.hap_nonce(self.out_n), block, aad)
+    self.out_n = self.out_n + 1
+  end
+  return table.concat(out)
+end
+
+-- The same as a task (counters are taken now, so tasks made in order send
+-- in order).
+function Hap:seal_task(plain)
+  local steps, out = {}, {}
+  for pos = 1, math.max(#plain, 1), M.BLOCK do
+    local block = plain:sub(pos, pos + M.BLOCK - 1)
+    local aad = string.pack("<I2", #block)
+    local n = self.out_n
+    self.out_n = n + 1
+    steps[#steps + 1] = function() return aead.seal_task(self.out_key, aead.hap_nonce(n), block, aad) end
+    steps[#steps + 1] = function(sealed) out[#out + 1] = aad .. sealed end
+  end
+  steps[#steps + 1] = function() return table.concat(out) end
+  return task.seq(steps)
+end
+
+function Hap:buffered()
+  return #self.buf
+end
+
+function Hap:receive_task(bytes)
+  local buf = self.buf .. bytes
+  local blocks, pos = {}, 1
+  while #buf - pos + 1 >= 2 do
+    local len = string.unpack("<I2", buf, pos)
+    local stop = pos + 2 + len + TAG - 1
+    if stop > #buf then break end
+    blocks[#blocks + 1] = { n = self.in_n, aad = buf:sub(pos, pos + 1), sealed = buf:sub(pos + 2, stop) }
+    self.in_n = self.in_n + 1
+    pos = stop + 1
+  end
+  self.buf = buf:sub(pos)
+  if #blocks == 0 then return task.value("") end
+  local plain, steps = {}, {}
+  for _, b in ipairs(blocks) do
+    steps[#steps + 1] = function(prev)
+      if prev == false then return false end
+      return aead.open_task(self.in_key, aead.hap_nonce(b.n), b.sealed, b.aad)
+    end
+    steps[#steps + 1] = function(p)
+      if not p then return false end
+      plain[#plain + 1] = p
+      return true
+    end
+  end
+  steps[#steps + 1] = function(ok)
+    if not ok then return false end
+    return table.concat(plain)
+  end
+  return task.seq(steps)
+end
+
+return M
+
+end
+
+__modules["airplay.http"] = function(require) -- src/airplay/http.lua
+-- HTTP/RTSP messages on AirPlay 2 connections, formatted like pyatv's
+-- support/http.py (_format_message) and parsed incrementally.
+--
+--   http.request(method, uri, protocol, headers, body) -> bytes
+--       headers: list of {name, value}, written in order after
+--       User-Agent (unless given), Content-Type and Content-Length (only
+--       with a body; Content-Type comes from the headers list)
+--   http.response(protocol, code, reason, headers) -> bytes   (no body)
+--   local p = http.parser()
+--   p:push(bytes); p:next() -> message | nil, err
+--       message = { start = first line, protocol, code, reason (responses),
+--                   method, path (requests), headers = {lower-case name =
+--                   value}, body }
+
+local M = {}
+
+M.USER_AGENT = "AirPlay/550.10"
+
+function M.request(method, uri, protocol, headers, body)
+  local lines = { method .. " " .. uri .. " " .. protocol }
+  local has_ua = false
+  for _, h in ipairs(headers or {}) do
+    if h[1]:lower() == "user-agent" then has_ua = true end
+  end
+  if not has_ua then lines[#lines + 1] = "User-Agent: " .. M.USER_AGENT end
+  if body and #body > 0 then lines[#lines + 1] = "Content-Length: " .. #body end
+  for _, h in ipairs(headers or {}) do lines[#lines + 1] = h[1] .. ": " .. tostring(h[2]) end
+  return table.concat(lines, "\r\n") .. "\r\n\r\n" .. (body or "")
+end
+
+function M.response(protocol, code, reason, headers)
+  local lines = { protocol .. " " .. code .. " " .. reason }
+  for _, h in ipairs(headers or {}) do lines[#lines + 1] = h[1] .. ": " .. tostring(h[2]) end
+  return table.concat(lines, "\r\n") .. "\r\n\r\n"
+end
+
+local Parser = {}
+Parser.__index = Parser
+
+function M.parser()
+  return setmetatable({ buf = "" }, Parser)
+end
+
+function Parser:push(bytes)
+  self.buf = self.buf .. bytes
+end
+
+function Parser:next()
+  local stop = self.buf:find("\r\n\r\n", 1, true)
+  if not stop then
+    if #self.buf > 65536 then return nil, "http: header too long" end
+    return nil
+  end
+  local head = self.buf:sub(1, stop - 1)
+  local msg = { headers = {} }
+  local first = true
+  for line in (head .. "\r\n"):gmatch("(.-)\r\n") do
+    if first then
+      msg.start = line
+      first = false
+    else
+      local k, v = line:match("^([^:]+):%s*(.-)%s*$")
+      if k then msg.headers[k:lower()] = v end
+    end
+  end
+  local len = tonumber(msg.headers["content-length"] or "0")
+  if not len or len < 0 then return nil, "http: bad Content-Length" end
+  if #self.buf < stop + 3 + len then return nil end
+  msg.body = self.buf:sub(stop + 4, stop + 3 + len)
+  self.buf = self.buf:sub(stop + 4 + len)
+  local proto, code, reason = msg.start:match("^(%u+/[%d.]+) (%d+) ?(.*)$")
+  if proto then
+    msg.protocol, msg.code, msg.reason = proto, tonumber(code), reason
+  else
+    local method, path, p = msg.start:match("^([%u_]+) (%S+) (%u+/[%d.]+)$")
+    if not method then return nil, "http: bad first line: " .. msg.start end
+    msg.method, msg.path, msg.protocol = method, path, p
+  end
+  return msg
+end
+
+return M
+
+end
+
+__modules["airplay.datastream"] = function(require) -- src/airplay/datastream.lua
+-- AirPlay 2 data stream channel frames, which carry MRP protobuf messages
+-- (pyatv protocols/airplay/channels.py). Each frame is a 32-byte big-endian
+-- header (size including the header, a 12-byte type "sync" or "rply" padded
+-- with zeros, a 4-byte command "comm" or zeros, seqno, padding) and a payload:
+-- a binary plist {params = {data = <protobuf messages>}}. Inside, each
+-- message is prefixed with its varint length, except that a message starting
+-- with 0x08 (field 1, the type) takes the rest of the data unprefixed.
+--
+--   datastream.encode_sync(seqno, protobufs) -> bytes  (protobufs: list of
+--                                                       encoded messages)
+--   datastream.encode_reply(seqno) -> bytes
+--   local r = datastream.reader()
+--   r:push(plaintext); r:next() -> frame | nil
+--       frame = {type = "sync" | "rply" | ..., command, seqno, payload}
+--   datastream.protobufs(payload) -> list of encoded messages (empty when
+--                                    the payload has no params.data)
+
+local bplist = require("codec.bplist")
+local pb = require("codec.protobuf")
+
+local M = {}
+
+M.HEADER = 32
+local FMT = ">I4c12c4I8I4"
+
+local function frame(type_, command, seqno, payload)
+  return string.pack(FMT, M.HEADER + #payload, type_ .. ("\0"):rep(12 - #type_),
+    command, seqno, 0) .. payload
+end
+
+function M.encode_sync(seqno, protobufs)
+  local parts = {}
+  for _, m in ipairs(protobufs) do parts[#parts + 1] = pb.varint(#m) .. m end
+  local payload = bplist.encode(bplist.dict({
+    { "params", bplist.dict({ { "data", bplist.data(table.concat(parts)) } }) },
+  }))
+  return frame("sync", "comm", seqno, payload)
+end
+
+function M.encode_reply(seqno)
+  return frame("rply", "\0\0\0\0", seqno, "")
+end
+
+local Reader = {}
+Reader.__index = Reader
+
+function M.reader()
+  return setmetatable({ buf = "" }, Reader)
+end
+
+function Reader:push(bytes)
+  self.buf = self.buf .. bytes
+end
+
+function Reader:next()
+  if #self.buf < M.HEADER then return nil end
+  local size, type_, command, seqno = string.unpack(FMT, self.buf)
+  if size < M.HEADER then
+    error("datastream: bad frame size " .. size)
+  end
+  if #self.buf < size then return nil end
+  local payload = self.buf:sub(M.HEADER + 1, size)
+  self.buf = self.buf:sub(size + 1)
+  return { type = (type_:gsub("%z+$", "")), command = (command:gsub("%z+$", "")),
+           seqno = seqno, payload = payload }
+end
+
+function M.protobufs(payload)
+  if #payload == 0 then return {} end
+  local plist = bplist.decode(payload)
+  local params = type(plist) == "table" and plist.params
+  local data = type(params) == "table" and params.data
+  if bplist.is_data(data) then data = data.data end
+  if type(data) ~= "string" then return {} end
+  local out, pos = {}, 1
+  while pos <= #data do
+    if data:byte(pos) == 0x08 then
+      out[#out + 1] = data:sub(pos)
+      break
+    end
+    local len, start = pb.read_varint(data, pos)
+    if not len or start + len - 1 > #data then break end
+    out[#out + 1] = data:sub(start, start + len - 1)
+    pos = start + len
+  end
+  return out
+end
+
+return M
+
+end
+
+__modules["airplay.mrp"] = function(require) -- src/airplay/mrp.lua
+-- MRP (Media Remote Protocol) messages over the AirPlay 2 data stream, and the
+-- now-playing model, ported from pyatv 0.18.0 (protocols/mrp/messages.py and
+-- player_state.py). Field numbers are from pyatv's .proto files.
+--
+-- Builders return encoded ProtocolMessages (msg_uid: optional fixed
+-- uniqueIdentifier, for tests):
+--   mrp.device_info(name, device_uid, msg_uid, identifier)
+--   mrp.set_connection_state(msg_uid)
+--   mrp.client_updates_config(msg_uid, identifier)
+--   mrp.command(cmd, options, msg_uid)      options: CommandOptions items
+--   mrp.seek(seconds), mrp.set_repeat(mode), mrp.set_shuffle(mode)
+--
+--   local s = mrp.state()
+--   s:handle(raw) -> true if the message is one the model follows
+--   s:now_playing() -> { app, bundle, state, title, artist, album, genre,
+--       series, duration, elapsed, timestamp, rate, repeat_mode, shuffle_mode,
+--       can = { toggle, next, previous, seek, repeat, shuffle } }
+--   mrp.position(np, now_unix) -> seconds, or nil without a timestamp
+--
+-- pyatv's rules, kept here: the active client comes from
+-- SET_NOW_PLAYING_CLIENT; its active player from SET_NOW_PLAYING_PLAYER, or
+-- else its "MediaRemote-DefaultPlayer". A Paused player reports Paused only
+-- when it has a queue item, and Playing is refined by the playback rate.
+
+local pb = require("codec.protobuf")
+local random = require("runtime.random")
+
+local M = {}
+
+M.TYPE = {
+  send_command = 1, set_state = 4, device_info = 15, client_updates_config = 16,
+  set_connection_state = 38, set_now_playing_client = 46, set_now_playing_player = 47,
+  remove_client = 53, remove_player = 54, update_client = 55, update_content_item = 56,
+  set_default_supported_commands = 72,
+}
+
+-- Message type -> field number of its extension in ProtocolMessage.
+local EXT = {
+  [1] = 6, [4] = 9, [15] = 20, [16] = 21, [38] = 42, [46] = 50, [47] = 51,
+  [53] = 57, [54] = 58, [55] = 59, [56] = 60, [72] = 75,
+}
+
+M.CMD = { toggle = 3, next = 5, previous = 6, seek = 45, change_repeat = 46, change_shuffle = 47 }
+
+M.STATE = { playing = 1, paused = 2, stopped = 3, interrupted = 4, seeking = 5 }
+M.REPEAT = { off = 1, one = 2, all = 3 }
+M.SHUFFLE = { off = 1, albums = 2, songs = 3 }
+
+M.DEFAULT_PLAYER = "MediaRemote-DefaultPlayer"
+M.COCOA_EPOCH = 978307200 -- Unix time of 2001-01-01, the MRP timestamp origin
+
+function M.uuid()
+  local b = random.bytes(16)
+  local h = (b:gsub(".", function(c) return string.format("%02X", c:byte()) end))
+  return h:sub(1, 8) .. "-" .. h:sub(9, 12) .. "-" .. h:sub(13, 16) .. "-" .. h:sub(17, 20) .. "-" .. h:sub(21)
+end
+
+-- identifier (field 2) marks a request whose reply carries it back, as
+-- pyatv's send_and_receive does.
+local function message(type_, inner, msg_uid, identifier)
+  local items = { { 1, "varint", type_ } }
+  if identifier then items[#items + 1] = { 2, "string", identifier } end
+  items[#items + 1] = { 4, "varint", 0 }
+  items[#items + 1] = { 85, "string", msg_uid or M.uuid() }
+  items[#items + 1] = { EXT[type_], "msg", inner }
+  return pb.encode(items)
+end
+
+-- pyatv messages.device_information with its default InfoSettings (an
+-- iPhone running the TV Remote app), and our name.
+function M.device_info(name, device_uid, msg_uid, identifier)
+  return message(M.TYPE.device_info, {
+    { 1, "string", device_uid }, { 2, "string", name }, { 3, "string", "iPhone" },
+    { 4, "string", "18G82" }, { 5, "string", "com.apple.TVRemote" }, { 6, "string", "344.28" },
+    { 7, "varint", 1 }, { 8, "varint", 108 }, { 9, "varint", true }, { 10, "varint", true },
+    { 12, "string", "com.apple.TVMusic" }, { 13, "varint", true }, { 14, "varint", true },
+    { 15, "varint", true }, { 17, "varint", 2 }, { 21, "varint", 1 }, { 22, "varint", 1 },
+  }, msg_uid, identifier)
+end
+
+function M.set_connection_state(msg_uid)
+  return message(M.TYPE.set_connection_state, { { 1, "varint", 2 } }, msg_uid) -- Connected
+end
+
+function M.client_updates_config(msg_uid, identifier)
+  return message(M.TYPE.client_updates_config, {
+    { 1, "varint", true }, { 2, "varint", false }, { 3, "varint", true },
+    { 4, "varint", true }, { 5, "varint", true },
+  }, msg_uid, identifier)
+end
+
+-- options: CommandOptions fields as protobuf.encode items, or nil.
+function M.command(cmd, options, msg_uid)
+  local inner = { { 1, "varint", cmd } }
+  if options then inner[2] = { 2, "msg", options } end
+  return message(M.TYPE.send_command, inner, msg_uid)
+end
+
+function M.seek(position, msg_uid)
+  return M.command(M.CMD.seek, { { 9, "double", position } }, msg_uid)
+end
+
+-- mode: M.REPEAT value (pyatv messages.repeat, sendOptions 0)
+function M.set_repeat(mode, msg_uid)
+  return M.command(M.CMD.change_repeat, { { 10, "varint", mode }, { 17, "varint", 0 } }, msg_uid)
+end
+
+-- mode: M.SHUFFLE value (pyatv messages.shuffle)
+function M.set_shuffle(mode, msg_uid)
+  return M.command(M.CMD.change_shuffle, { { 11, "varint", mode }, { 17, "varint", 0 } }, msg_uid)
+end
+
+-------------------------------------------------------------------- model
+
+local State = {}
+State.__index = State
+
+function M.state()
+  return setmetatable({ clients = {}, active = nil }, State)
+end
+
+local function new_player(client, id, name)
+  return { client = client, id = id, name = name, commands = {}, items = {}, location = 0 }
+end
+
+local function new_client(bundle, name)
+  return { bundle = bundle, name = name, players = {}, commands = {} }
+end
+
+function State:client(fields)
+  local bundle = pb.str(fields, 2) or ""
+  local c = self.clients[bundle]
+  if not c then
+    c = new_client(bundle, nil)
+    self.clients[bundle] = c
+  end
+  local name = pb.str(fields, 7)
+  if name and name ~= "" then c.name = name end
+  return c
+end
+
+local function get_player(c, fields)
+  local id = pb.str(fields, 1) or ""
+  local p = c.players[id]
+  if not p then
+    p = new_player(c, id, nil)
+    c.players[id] = p
+  end
+  local name = pb.str(fields, 2)
+  if name and name ~= "" then p.name = name end
+  return p
+end
+
+function State:player(path)
+  return get_player(self:client(pb.msg(path, 2) or {}), pb.msg(path, 3) or {})
+end
+
+local function active_player(c)
+  if c.active then return c.active end
+  return c.players[M.DEFAULT_PLAYER] or new_player(c, "", nil)
+end
+
+local function commands(sc)
+  local list = {}
+  for _, raw in ipairs(pb.all(sc, 1)) do list[#list + 1] = pb.decode(raw) or {} end
+  return list
+end
+
+local function items(raw_list)
+  local list = {}
+  for _, raw in ipairs(raw_list) do
+    local f = pb.decode(raw) or {}
+    list[#list + 1] = { id = pb.str(f, 1), md = pb.msg(f, 2) or {} }
+  end
+  return list
+end
+
+local handlers = {}
+
+handlers[M.TYPE.set_state] = function(self, m)
+  local p = self:player(pb.msg(m, 9) or {})
+  local st = pb.int(m, 6)
+  if st then p.state = st end
+  local sc = pb.msg(m, 2)
+  if sc then p.commands = commands(sc) end
+  local q = pb.msg(m, 3)
+  if q then
+    p.items = items(pb.all(q, 2))
+    p.location = pb.int(q, 1) or 0
+  end
+end
+
+handlers[M.TYPE.update_content_item] = function(self, m)
+  local p = self:player(pb.msg(m, 2) or {})
+  for _, upd in ipairs(items(pb.all(m, 1))) do
+    for _, existing in ipairs(p.items) do
+      if upd.id == existing.id then
+        for n, values in pairs(upd.md) do existing.md[n] = { values[#values] } end
+      end
+    end
+  end
+end
+
+handlers[M.TYPE.set_now_playing_client] = function(self, m)
+  self.active = self:client(pb.msg(m, 1) or {})
+end
+
+handlers[M.TYPE.set_now_playing_player] = function(self, m)
+  local path = pb.msg(m, 1) or {}
+  local c = self:client(pb.msg(path, 2) or {})
+  c.active = get_player(c, pb.msg(path, 3) or {})
+end
+
+handlers[M.TYPE.remove_client] = function(self, m)
+  local bundle = pb.str(pb.msg(m, 1), 2) or ""
+  local c = self.clients[bundle]
+  if c then
+    self.clients[bundle] = nil
+    if c == self.active then self.active = nil end
+  end
+end
+
+handlers[M.TYPE.remove_player] = function(self, m)
+  local path = pb.msg(m, 1) or {}
+  local p = self:player(path)
+  if p.id ~= "" then
+    local c = p.client
+    c.players[p.id] = nil
+    if active_player(c).id == p.id then c.active = nil end
+  end
+end
+
+handlers[M.TYPE.set_default_supported_commands] = function(self, m)
+  local c = self:client(pb.msg(pb.msg(m, 9) or {}, 2) or {})
+  c.commands = commands(pb.msg(m, 2) or {})
+end
+
+handlers[M.TYPE.update_client] = function(self, m)
+  self:client(pb.msg(m, 1) or {})
+end
+
+-- The type of an encoded ProtocolMessage, or nil.
+function M.type_of(raw)
+  local f = pb.decode(raw)
+  return f and pb.int(f, 1)
+end
+
+function State:handle(raw)
+  local f = pb.decode(raw)
+  if not f then return false end
+  local type_ = pb.int(f, 1)
+  local h = handlers[type_]
+  if not h then return false end
+  h(self, pb.msg(f, EXT[type_]) or {})
+  return true
+end
+
+local function command_info(p, cmd)
+  for _, list in ipairs({ p.commands, p.client.commands }) do
+    for _, info in ipairs(list) do
+      if pb.int(info, 1) == cmd then return info end
+    end
+  end
+  return nil
+end
+
+local function playback_state(p, md)
+  local s = p.state
+  if s == nil then return nil end
+  if s == M.STATE.paused then return md and s or nil end
+  if s ~= M.STATE.playing then return s end
+  local rate = md and pb.float(md, 39)
+  if rate == nil or rate == 0 or math.abs(rate - 1) <= 1e-9 then return M.STATE.playing end
+  return M.STATE.seeking
+end
+
+function State:now_playing()
+  local c = self.active
+  local p = c and active_player(c) or new_player(new_client("", nil), "", nil)
+  local item = p.items[p.location + 1]
+  local md = item and item.md
+  local function can(cmd)
+    local info = command_info(p, cmd)
+    return info ~= nil and pb.bool(info, 2) == true
+  end
+  local rep = command_info(p, M.CMD.change_repeat)
+  local shu = command_info(p, M.CMD.change_shuffle)
+  return {
+    app = c and c.name, bundle = c and c.bundle,
+    state = playback_state(p, md),
+    title = pb.str(md, 1), artist = pb.str(md, 7), album = pb.str(md, 6), genre = pb.str(md, 36),
+    series = pb.str(md, 63), duration = pb.double(md, 14), elapsed = pb.double(md, 35),
+    timestamp = pb.double(md, 74), rate = pb.float(md, 39),
+    repeat_mode = rep and pb.int(rep, 10), shuffle_mode = shu and pb.int(shu, 11),
+    can = {
+      toggle = can(M.CMD.toggle), next = can(M.CMD.next), previous = can(M.CMD.previous),
+      seek = can(M.CMD.seek), ["repeat"] = can(M.CMD.change_repeat), shuffle = can(M.CMD.change_shuffle),
+    },
+  }
+end
+
+-- pyatv MrpMetadata.position: elapsed time advanced by the playback rate
+-- since the timestamp, while playing.
+function M.position(np, now_unix)
+  if not np.timestamp or np.timestamp == 0 then return nil end
+  local elapsed = np.elapsed or 0
+  if np.state == M.STATE.playing and np.rate and np.rate ~= 0 then
+    elapsed = elapsed + np.rate * (now_unix - M.COCOA_EPOCH - np.timestamp)
+  end
+  return elapsed
+end
+
+return M
+
+end
+
+__modules["airplay.connection"] = function(require) -- src/airplay/connection.lua
+-- One AirPlay 2 remote-control session to an Apple TV, for Now Playing,
+-- following pyatv 0.18.0 (protocols/airplay/ap2_session.py, auth/hap.py,
+-- channels.py, support/rtsp.py, protocols/mrp/protocol.py):
+--
+--   pairing: POST /pair-pin-start, /pair-setup x3 (raw TLV8 bodies)
+--   connect: POST /pair-verify x2, then HAP framing on the control link
+--            (Control-Salt); RTSP SETUP -> event link (Events-Salt), RECORD,
+--            SETUP streams -> data link (DataStream-Salt<seed>); on the data
+--            link DEVICE_INFO (wait for the Apple TV's), SET_CONNECTION_STATE,
+--            CLIENT_UPDATES_CONFIG; then POST /feedback every 2 s.
+--
+--   local c = connection.new(env)
+--   env: ip, port (7000), local_ip, name, tcp() -> new TcpSocket, events
+--        (TcpSocket.Events), after(delay, fn), defer(fn) (a fresh timer
+--        callback), worker (runtime/worker.lua), log(text), and callbacks:
+--        on_pin()              pair-setup wants the PIN shown on the TV
+--        on_paired(creds)      pairing done (credentials table)
+--        on_ready()            Now Playing session is up
+--        on_now_playing(np)    the model changed (airplay/mrp.lua)
+--        on_closed(reason, retry)  failed or lost; retry false when only
+--                              pairing again can help
+--   c:pair()  c:pin(pin)  c:connect(creds)  c:close()
+--   c:send(protobuf) -> true if sent (ready only)
+--   c.state: idle, pairing, pin, paired, verifying, setup, ready, closed
+--   c.model: the mrp.state() of this session
+
+local task = require("task")
+local random = require("runtime.random")
+local pairing = require("companion.pairing")
+local tlv8 = require("codec.tlv8")
+local bplist = require("codec.bplist")
+local hap_mod = require("airplay.hap")
+local http = require("airplay.http")
+local ds = require("airplay.datastream")
+local mrp = require("airplay.mrp")
+
+local M = {}
+
+M.PORT = 7000
+M.TIMEOUT = 10
+M.FEEDBACK_INTERVAL = 2
+
+local PAIR_HEADERS = {
+  { "User-Agent", "AirPlay/320.20" }, { "Connection", "keep-alive" },
+  { "X-Apple-HKP", 3 }, { "Content-Type", "application/octet-stream" },
+}
+
+local Conn = {}
+Conn.__index = Conn
+
+function M.new(env)
+  return setmetatable({ env = env, state = "idle", generation = 0, links = {} }, Conn)
+end
+
+local function log(self, text) if self.env.log then self.env.log("AirPlay: " .. text) end end
+
+-- Run fn later only if this session is still the current one.
+function Conn:later(delay, fn)
+  local g = self.generation
+  local wrapped = function() if g == self.generation then fn() end end
+  if delay == 0 then self.env.defer(wrapped) else self.env.after(delay, wrapped) end
+end
+
+function Conn:submit(t, on_done)
+  local g = self.generation
+  self.env.worker:submit(t, function(result)
+    if g == self.generation then on_done(result) end
+  end, function(err)
+    if g == self.generation then self:fail("internal error: " .. tostring(err), true) end
+  end)
+end
+
+function Conn:close()
+  self.generation = self.generation + 1
+  for _, l in pairs(self.links) do
+    local s = l.sock
+    pcall(function() s.EventHandler = function() end end)
+    pcall(function() s:Disconnect() end)
+  end
+  self.links = {}
+  self.pending = nil
+  self.queue = {}
+  if self.state ~= "idle" then self.state = "closed" end
+end
+
+function Conn:fail(reason, retry)
+  if self.state == "closed" or self.state == "idle" then return end
+  log(self, "failed: " .. reason)
+  self:close()
+  if self.env.on_closed then self.env.on_closed(reason, retry) end
+end
+
+---------------------------------------------------------------- links
+
+-- A TCP link; incoming bytes go through HAP once l.hap is set, then to
+-- l.consume(plain).
+function Conn:open(name, port, on_connected, consume)
+  local env, g = self.env, self.generation
+  local l = { name = name, consume = consume }
+  l.sock = env.tcp()
+  pcall(function() l.sock.ReconnectTimeout = 0 end)
+  l.sock.EventHandler = function(s, event, err)
+    if g ~= self.generation then return end
+    local E = env.events
+    if event == E.Connected then
+      log(self, name .. " link connected")
+      on_connected()
+    elseif event == E.Data then
+      local bytes = s:Read(s.BufferLength)
+      if l.hap then
+        self:submit(l.hap:receive_task(bytes), function(plain)
+          if plain == false then return self:fail(name .. " link failed authentication", true) end
+          if #plain > 0 then l.consume(plain) end
+        end)
+      else
+        l.consume(bytes)
+      end
+    else
+      self:fail(name .. " link " .. tostring(event) .. (err and (": " .. tostring(err)) or ""), true)
+    end
+  end
+  self.links[name] = l
+  log(self, string.format("connecting %s link to %s:%d", name, env.ip, port))
+  l.sock:Connect(env.ip, port)
+  return l
+end
+
+-- Send on a link: sealed as a task when encrypted, so sends stay in order
+-- with each other and never share a callback with other heavy work.
+function Conn:write(l, bytes)
+  local function put(b)
+    local ok, err = pcall(function() l.sock:Write(b) end)
+    if not ok then self:fail(l.name .. " write failed: " .. tostring(err), true) end
+  end
+  if l.hap then self:submit(l.hap:seal_task(bytes), put) else put(bytes) end
+end
+
+---------------------------------------------------------------- control
+
+-- Requests on the control link, one at a time, answered in order.
+function Conn:request(method, uri, protocol, headers, body, on_reply)
+  self.queue[#self.queue + 1] = { method, uri, protocol, headers, body, on_reply }
+  if not self.pending then self:next_request() end
+end
+
+function Conn:next_request()
+  local r = table.remove(self.queue, 1)
+  if not r then return end
+  self.pending = r
+  local control = self.links.control
+  self:write(control, http.request(r[1], r[2], r[3], r[4], r[5]))
+  local id = {}
+  self.pending_id = id
+  self:later(M.TIMEOUT, function()
+    if self.pending_id == id then self:fail("no reply to " .. r[1] .. " " .. r[2], true) end
+  end)
+end
+
+function Conn:on_control(plain)
+  local p = self.control_parser
+  p:push(plain)
+  while true do
+    local msg, err = p:next()
+    if err then return self:fail(err, true) end
+    if not msg then return end
+    local r = self.pending
+    if not r then
+      log(self, "unexpected message on control link: " .. msg.start)
+    else
+      self.pending, self.pending_id = nil, nil
+      -- Each reply is handled in a callback of its own.
+      self:later(0, function()
+        r[6](msg)
+        if not self.pending then self:next_request() end
+      end)
+    end
+  end
+end
+
+function Conn:open_control(on_connected)
+  self.queue, self.pending = {}, nil
+  self.control_parser = http.parser()
+  self:open("control", self.env.port or M.PORT, on_connected, function(plain) self:on_control(plain) end)
+end
+
+local function post_tlv(self, path, body, on_body)
+  self:request("POST", path, "HTTP/1.1", PAIR_HEADERS, body, function(msg)
+    if msg.code ~= 200 then
+      -- A refused pair-verify means pairing again; anything else may pass.
+      return self:fail(path .. " answered " .. tostring(msg.code), path ~= "/pair-verify")
+    end
+    on_body(msg.body)
+  end)
+end
+
+---------------------------------------------------------------- pairing
+
+function Conn:pair()
+  self:close()
+  self.generation = self.generation + 1
+  self.state = "pairing"
+  self.setup = pairing.setup({ airplay = true })
+  self:open_control(function()
+    post_tlv(self, "/pair-pin-start", nil, function()
+      post_tlv(self, "/pair-setup", self.setup:m1(), function(body)
+        local ok, err = self.setup:on_m2(body)
+        if not ok then return self:fail(err, false) end
+        self.state = "pin"
+        if self.env.on_pin then self.env.on_pin() end
+      end)
+    end)
+  end)
+end
+
+function Conn:pin(pin)
+  if self.state ~= "pin" then return false end
+  self.state = "pairing"
+  local s = self.setup
+  self:submit(s:m3_task(pin), function(m3)
+    if not m3 then return self:fail(s.err or "pairing failed", false) end
+    post_tlv(self, "/pair-setup", m3, function(m4)
+      local ok, err = s:on_m4(m4)
+      if not ok then return self:fail(err, false) end
+      self:submit(s:m5_task(), function(m5)
+        post_tlv(self, "/pair-setup", m5, function(m6)
+          self:submit(s:m6_task(m6), function(creds)
+            if not creds then return self:fail(s.err or "pairing failed", false) end
+            log(self, "paired")
+            self:close()
+            self.state = "paired"
+            if self.env.on_paired then self.env.on_paired(creds) end
+          end)
+        end)
+      end)
+    end)
+  end)
+  return true
+end
+
+---------------------------------------------------------------- session
+
+local function hex_id(n)
+  local b = random.bytes(n)
+  return (b:gsub(".", function(c) return string.format("%02X", c:byte()) end))
+end
+
+-- A MAC-style device id derived from the pairing id, stable per pairing.
+local function device_id(client_id)
+  local h = (client_id:gsub("[^%x]", "")):upper()
+  h = (h .. "000000000000"):sub(1, 10)
+  return "02:" .. h:sub(1, 2) .. ":" .. h:sub(3, 4) .. ":" .. h:sub(5, 6) .. ":" .. h:sub(7, 8) .. ":" .. h:sub(9, 10)
+end
+
+function Conn:rtsp(method, uri, body, on_reply)
+  local headers = {
+    { "CSeq", self.cseq }, { "DACP-ID", self.dacp_id }, { "Active-Remote", self.active_remote },
+    { "Client-Instance", self.dacp_id },
+  }
+  self.cseq = self.cseq + 1
+  local bytes
+  if body then
+    headers[#headers + 1] = { "Content-Type", "application/x-apple-binary-plist" }
+    bytes = bplist.encode(body)
+  end
+  self:request(method, uri or self.uri, "RTSP/1.0", headers, bytes, function(msg)
+    if msg.code ~= 200 then return self:fail(method .. " answered " .. tostring(msg.code), true) end
+    local plist
+    if #msg.body > 0 then
+      plist = bplist.decode(msg.body)
+      if plist == nil then return self:fail(method .. " reply is not a plist", true) end
+    end
+    on_reply(plist or {})
+  end)
+end
+
+function Conn:connect(creds)
+  self:close()
+  self.generation = self.generation + 1
+  self.state = "verifying"
+  self.creds = creds
+  self.model = mrp.state()
+  local v = pairing.verify(creds, { airplay = true })
+  self.verifier = v
+  self:open_control(function()
+    self:submit(v:m1_task(), function(m1)
+      post_tlv(self, "/pair-verify", m1, function(m2)
+        self:submit(v:m2_task(m2), function(m3)
+          if not m3 then
+            local err = v.err or "pair-verify failed"
+            return self:fail(err, not (err:find("^Pair required") or err == "Apple TV signature invalid"))
+          end
+          post_tlv(self, "/pair-verify", m3, function(m4)
+            local ok, err = v:on_m4(m4)
+            if not ok then return self:fail(err, false) end
+            self:submit(v:derive_task("Control-Salt", "Control-Write-Encryption-Key",
+                "Control-Read-Encryption-Key"), function(keys)
+              self.links.control.hap = hap_mod.new(keys.out, keys["in"])
+              log(self, "pair-verify done")
+              self:start_rtsp()
+            end)
+          end)
+        end)
+      end)
+    end)
+  end)
+end
+
+function Conn:start_rtsp()
+  self.state = "setup"
+  self.cseq = 0
+  self.session_id = (string.unpack("<I4", random.bytes(4)))
+  self.dacp_id = hex_id(8)
+  self.active_remote = (string.unpack("<I4", random.bytes(4)))
+  self.uri = "rtsp://" .. (self.env.local_ip or "0.0.0.0") .. "/" .. self.session_id
+  local v = self.verifier
+  -- Keys in the order plistlib writes them (sorted).
+  self:rtsp("SETUP", nil, bplist.dict({
+    { "deviceID", device_id(self.creds.client_id) },
+    { "isRemoteControlOnly", true },
+    { "macAddress", device_id(self.creds.client_id) },
+    { "model", "iPhone10,6" },
+    { "name", self.env.name or pairing.DISPLAY_NAME },
+    { "osBuildVersion", "18G82" },
+    { "osName", "iPhone OS" },
+    { "osVersion", "14.7.1" },
+    { "sessionUUID", mrp.uuid() },
+    { "sourceVersion", "550.10" },
+    { "timingProtocol", "None" },
+  }), function(reply)
+    local port = math.tointeger(reply.eventPort)
+    if not port then return self:fail("SETUP gave no event port", true) end
+    -- The receiver opens that channel's logic: read/write infos are swapped.
+    self:submit(v:derive_task("Events-Salt", "Events-Read-Encryption-Key", "Events-Write-Encryption-Key"),
+      function(keys)
+        local parser = http.parser()
+        local events
+        events = self:open("events", port, function()
+          events.hap = hap_mod.new(keys.out, keys["in"])
+          self:rtsp("RECORD", nil, nil, function() self:setup_data() end)
+        end, function(plain) self:on_event_link(events, parser, plain) end)
+      end)
+  end)
+end
+
+-- Requests the Apple TV sends on the event link are answered with 200.
+function Conn:on_event_link(l, parser, plain)
+  parser:push(plain)
+  while true do
+    local msg = parser:next()
+    if not msg then return end
+    if msg.method then
+      log(self, "event link: " .. msg.start)
+      local headers = { { "Content-Length", 0 }, { "Audio-Latency", 0 } }
+      if msg.headers.server then headers[#headers + 1] = { "Server", msg.headers.server } end
+      if msg.headers.cseq then headers[#headers + 1] = { "CSeq", msg.headers.cseq } end
+      self:write(l, http.response(msg.protocol, 200, "OK", headers))
+    end
+  end
+end
+
+function Conn:setup_data()
+  local seed = (string.unpack("<I8", random.bytes(8))) & 0x3FFFFFFFFFFFFFFF
+  self:rtsp("SETUP", nil, bplist.dict({
+    { "streams", bplist.array({ bplist.dict({
+        { "channelID", mrp.uuid() },
+        { "clientTypeUUID", "1910A70F-DBC0-4242-AF95-115DB30604E1" },
+        { "clientUUID", mrp.uuid() },
+        { "controlType", 2 },
+        { "seed", seed },
+        { "type", 130 },
+        { "wantsDedicatedSocket", true },
+      }) }) },
+  }), function(reply)
+    local s = type(reply.streams) == "table" and reply.streams[1]
+    local port = s and math.tointeger(s.dataPort)
+    if not port then return self:fail("SETUP gave no data port", true) end
+    self:submit(self.verifier:derive_task("DataStream-Salt" .. seed, "DataStream-Output-Encryption-Key",
+        "DataStream-Input-Encryption-Key"), function(keys)
+      self.reader = ds.reader()
+      self.send_seqno = 0x100000000 + (string.unpack("<I4", random.bytes(4)))
+      local data
+      data = self:open("data", port, function()
+        data.hap = hap_mod.new(keys.out, keys["in"])
+        self:start_mrp()
+      end, function(plain) self:on_data(plain) end)
+    end)
+  end)
+end
+
+function Conn:on_data(plain)
+  local r = self.reader
+  r:push(plain)
+  while true do
+    local ok, f = pcall(r.next, r)
+    if not ok then return self:fail(tostring(f), true) end
+    if not f then return end
+    if f.type == "sync" then self:write(self.links.data, ds.encode_reply(f.seqno)) end
+    local payload = f.payload
+    -- Unpack and handle each frame in a callback of its own.
+    self:later(0, function()
+      for _, raw in ipairs(ds.protobufs(payload)) do self:on_protobuf(raw) end
+    end)
+  end
+end
+
+function Conn:send_raw(protobuf)
+  self:write(self.links.data, ds.encode_sync(self.send_seqno, { protobuf }))
+end
+
+function Conn:start_mrp()
+  self.state = "mrp"
+  log(self, "data link up, sending device info")
+  self:send_raw(mrp.device_info(self.env.name or pairing.DISPLAY_NAME, self.creds.client_id, nil, mrp.uuid()))
+  local id = {}
+  self.device_info_wait = id
+  self:later(M.TIMEOUT, function()
+    if self.device_info_wait == id then self:fail("no device info from the Apple TV", true) end
+  end)
+end
+
+function Conn:on_protobuf(raw)
+  local t = mrp.type_of(raw)
+  if t == mrp.TYPE.device_info and self.state == "mrp" then
+    self.device_info_wait = nil
+    self:send_raw(mrp.set_connection_state())
+    self:send_raw(mrp.client_updates_config(nil, mrp.uuid()))
+    self.state = "ready"
+    log(self, "Now Playing session ready")
+    self:feedback()
+    if self.env.on_ready then self.env.on_ready() end
+    if self.env.on_now_playing then self.env.on_now_playing(self.model:now_playing()) end
+    return
+  end
+  if self.model:handle(raw) and self.state == "ready" and self.env.on_now_playing then
+    self.env.on_now_playing(self.model:now_playing())
+  end
+end
+
+function Conn:feedback()
+  self:later(M.FEEDBACK_INTERVAL, function()
+    if self.state ~= "ready" then return end
+    self:rtsp("POST", "/feedback", nil, function() end)
+    self:feedback()
+  end)
+end
+
+function Conn:send(protobuf)
+  if self.state ~= "ready" then return false end
+  self:send_raw(protobuf)
+  return true
+end
+
+return M
+
+end
+
 __modules["plugin.apps"] = function(require) -- src/plugin/apps.lua
 -- App button slots: which installed app each slot opens, the dropdown
 -- choices, pre-filling empty slots, and the saved form. No Q-SYS calls.
@@ -4553,6 +5862,313 @@ return M
 
 end
 
+__modules["plugin.nowplaying"] = function(require) -- src/plugin/nowplaying.lua
+-- The Now Playing side of the plugin (with the "Now Playing" property on): the
+-- AirPlay 2 session (airplay/connection.lua) beside the Companion one, its
+-- pairing (the second PIN), and the Now Playing controls.
+--
+--   local np = nowplaying.new(h)
+--   h: env, Controls, log(text), storage_key(), read_file(path),
+--      write_file(path, text), remove_file(path), target() -> {ip} or nil
+--      (the Apple TV found by discovery)
+--   np.enabled
+--   np:start()          the Companion session is ready: connect AirPlay
+--   np:stop()           Companion went down (or reconnects), or pairing
+--                       restarts: close AirPlay
+--   np:pair(on_pin, on_done)  second pairing step; on_pin() when the TV
+--                       shows PIN 2 of 2, on_done(ok, err)
+--   np:pin(pin) -> true if the PIN was for AirPlay pairing
+--   np:pairing() -> true while AirPlay pairing is in progress
+--   np:unpair()         forget the AirPlay credentials
+
+local worker_mod = require("runtime.worker")
+local credentials = require("companion.credentials")
+local connection = require("airplay.connection")
+local mrp = require("airplay.mrp")
+local pairing = require("companion.pairing")
+
+local M = {}
+
+M.BACKOFF = { 2, 4, 8, 30 }
+local STATE_TEXT = { "Playing", "Paused", "Stopped", "Loading", "Seeking" }
+local REPEAT_TEXT = { "Off", "One", "All" }
+local SHUFFLE_TEXT = { "Off", "Albums", "Songs" }
+-- The order the iPhone's Now Playing screen steps through.
+local NEXT_REPEAT = { [mrp.REPEAT.off] = mrp.REPEAT.all, [mrp.REPEAT.all] = mrp.REPEAT.one,
+  [mrp.REPEAT.one] = mrp.REPEAT.off }
+
+M.TEXT_OUTPUTS = { "NPApp", "NPTitle", "NPArtist", "NPAlbum", "NPGenre", "NPState", "NPPosition",
+  "NPDuration", "NPRepeat", "NPShuffle" }
+M.BUTTONS = { "NPPlayPause", "NPPrevious", "NPNext", "NPRepeatButton", "NPShuffleButton" }
+
+function M.enabled(props)
+  local p = props and props["Now Playing"]
+  local v = p and p.Value
+  return v == true or v == "true" or v == "On" or v == 1
+end
+
+-- Seconds as m:ss, or h:mm:ss from an hour.
+function M.clock(seconds)
+  if not seconds or seconds ~= seconds or seconds < 0 then return "" end
+  local s = math.floor(seconds + 0.5)
+  if s >= 3600 then
+    return string.format("%d:%02d:%02d", s // 3600, s % 3600 // 60, s % 60)
+  end
+  return string.format("%d:%02d", s // 60, s % 60)
+end
+
+-- The local address for the RTSP URI: Q-SYS's Network.Interfaces(), if any.
+local function local_ip(env)
+  local net = env.Network
+  if not net or not net.Interfaces then return nil end
+  local ok, list = pcall(net.Interfaces)
+  if not ok or type(list) ~= "table" then return nil end
+  for _, i in ipairs(list) do
+    if type(i) == "table" and type(i.Address) == "string" and i.Address ~= "" and i.Address ~= "0.0.0.0" then
+      return i.Address
+    end
+  end
+end
+
+function M.new(h)
+  local env, C = h.env, h.Controls
+  local np = { enabled = M.enabled(env.Properties), generation = 0, attempt = 0 }
+  if not np.enabled then
+    function np.start() end
+    function np.stop() end
+    function np.pin() return false end
+    function np.pairing() return false end
+    function np.unpair() end
+    function np.pair(_, _, on_done) on_done(true) end
+    return np
+  end
+
+  local worker = worker_mod.new(function(fn) env.Timer.CallAfter(fn, 0) end)
+  local conn, current, pairing_now
+  local function log(text) h.log(text) end
+
+  local function path() return "media/AppleTV-IP/" .. h.storage_key() .. "-airplay.txt" end
+
+  local function led(on)
+    C.NowPlayingConnected.Boolean = on
+    C.NowPlayingConnected.Value = on and 1 or 0
+  end
+
+  local function np_status(text) C.NPStatus.String = text end
+
+  local function clear()
+    current = nil
+    for _, name in ipairs(M.TEXT_OUTPUTS) do C[name].String = "" end
+    C.NPProgress.Value = 0
+  end
+
+  local function save(creds)
+    local s = creds and credentials.format(creds) or ""
+    C.AirPlayCredentials.String = s
+    if s == "" then h.remove_file(path()) else h.write_file(path(), s) end
+  end
+
+  local function load()
+    local s = C.AirPlayCredentials.String
+    if s == "" then
+      s = h.read_file(path()) or ""
+      if s ~= "" then C.AirPlayCredentials.String = s end
+    end
+    if s == "" then return nil, "Pair to enable Now Playing" end
+    local creds = credentials.parse(s)
+    if not creds then return nil, "AirPlay credentials invalid" end
+    return creds
+  end
+
+  ------------------------------------------------------------ display
+
+  local function show_position()
+    if not current then return end
+    local pos = mrp.position(current, (env.os or os).time())
+    local dur = current.duration
+    if pos and dur and dur > 0 and pos > dur then pos = dur end
+    C.NPPosition.String = M.clock(pos)
+    C.NPProgress.Value = (pos and dur and dur > 0) and math.floor(pos / dur * 1000 + 0.5) or 0
+  end
+
+  local function show(n)
+    current = n
+    C.NPApp.String = n.app or n.bundle or ""
+    C.NPTitle.String = n.title or ""
+    C.NPArtist.String = n.artist or n.series or ""
+    C.NPAlbum.String = n.album or ""
+    C.NPGenre.String = n.genre or ""
+    C.NPState.String = n.state and STATE_TEXT[n.state] or (n.app and "Idle" or "")
+    C.NPDuration.String = M.clock(n.duration)
+    C.NPRepeat.String = n.repeat_mode and REPEAT_TEXT[n.repeat_mode] or ""
+    C.NPShuffle.String = n.shuffle_mode and SHUFFLE_TEXT[n.shuffle_mode] or ""
+    show_position()
+  end
+
+  local function tick()
+    local g = np.generation
+    env.Timer.CallAfter(function()
+      if g ~= np.generation then return end
+      show_position()
+      tick()
+    end, 1)
+  end
+
+  ------------------------------------------------------------ session
+
+  local function base_env()
+    local target = h.target()
+    return {
+      ip = target and target.ip, port = env.airplay_port or connection.PORT, local_ip = local_ip(env),
+      name = pairing.DISPLAY_NAME,
+      tcp = function() return env.TcpSocket.New() end, events = env.TcpSocket.Events,
+      after = function(delay, fn) env.Timer.CallAfter(fn, delay) end,
+      defer = function(fn) env.Timer.CallAfter(fn, 0) end,
+      worker = worker, log = log,
+    }
+  end
+
+  local connect -- forward
+
+  local function retry_later(reason)
+    np.attempt = np.attempt + 1
+    local delay = M.BACKOFF[math.min(np.attempt, #M.BACKOFF)]
+    np_status(string.format("Lost, retrying in %ds", delay))
+    log("Now Playing: " .. reason)
+    local g = np.generation
+    env.Timer.CallAfter(function() if g == np.generation then connect() end end, delay)
+  end
+
+  connect = function()
+    if conn then conn:close() end
+    worker:clear()
+    local creds, why = load()
+    if not creds then
+      np_status(why)
+      return
+    end
+    local e = base_env()
+    if not e.ip then return np_status("Waiting for the Apple TV") end
+    np_status("Connecting…")
+    e.on_ready = function()
+      np.attempt = 0
+      led(true)
+      np_status("Connected")
+    end
+    e.on_now_playing = show
+    e.on_closed = function(reason, retry)
+      led(false)
+      clear()
+      if retry then
+        retry_later(reason)
+      else
+        np_status(reason:find("^Pair required") and "Pair required" or reason)
+      end
+    end
+    conn = connection.new(e)
+    conn:connect(creds)
+  end
+
+  function np.start()
+    np.generation = np.generation + 1
+    np.attempt = 0
+    tick()
+    connect()
+  end
+
+  function np.stop()
+    np.generation = np.generation + 1
+    pairing_now = false
+    if conn then conn:close() end
+    worker:clear()
+    led(false)
+    clear()
+    np_status(load() and "Waiting for the remote connection" or "Pair to enable Now Playing")
+  end
+
+  ------------------------------------------------------------ pairing
+
+  function np.pair(_, on_pin, on_done)
+    np.stop()
+    pairing_now = true
+    local e = base_env()
+    e.on_pin = on_pin
+    e.on_paired = function(creds)
+      pairing_now = false
+      save(creds)
+      log("Now Playing: paired")
+      on_done(true)
+    end
+    e.on_closed = function(reason)
+      pairing_now = false
+      np_status("Pairing failed: " .. reason)
+      on_done(false, reason)
+    end
+    conn = connection.new(e)
+    conn:pair()
+  end
+
+  function np.pin(_, pin)
+    if not (pairing_now and conn and conn.state == "pin") then return false end
+    return conn:pin(pin)
+  end
+
+  function np.pairing() return pairing_now == true end
+
+  function np.unpair()
+    np.stop()
+    save(nil)
+    np_status("Pair to enable Now Playing")
+  end
+
+  ------------------------------------------------------------ controls
+
+  local function send(label, protobuf)
+    if not (conn and conn.state == "ready") then return log(label .. " ignored: Now Playing not connected") end
+    conn:send(protobuf)
+  end
+
+  C.NPPlayPause.EventHandler = function() send("play/pause", mrp.command(mrp.CMD.toggle)) end
+  C.NPNext.EventHandler = function() send("next", mrp.command(mrp.CMD.next)) end
+  C.NPPrevious.EventHandler = function() send("previous", mrp.command(mrp.CMD.previous)) end
+  C.NPRepeatButton.EventHandler = function()
+    local mode = current and current.repeat_mode or mrp.REPEAT.off
+    send("repeat", mrp.set_repeat(NEXT_REPEAT[mode] or mrp.REPEAT.off))
+  end
+  C.NPShuffleButton.EventHandler = function()
+    local mode = current and current.shuffle_mode or mrp.SHUFFLE.off
+    send("shuffle", mrp.set_shuffle(mode == mrp.SHUFFLE.off and mrp.SHUFFLE.songs or mrp.SHUFFLE.off))
+  end
+  C.NPProgress.EventHandler = function(ctl)
+    if not current or not current.duration or current.duration <= 0 then
+      return log("seek ignored: nothing with a duration is playing")
+    end
+    if not current.can.seek then
+      show_position()
+      return log("seek ignored: " .. (current.app or "this app") .. " does not allow seeking")
+    end
+    local seconds = ctl.Value / 1000 * current.duration
+    log(string.format("seek to %.1f s", seconds))
+    send("seek", mrp.seek(seconds))
+  end
+  C.AirPlayCredentials.EventHandler = function(ctl)
+    if ctl.String == "" then return end
+    local creds = credentials.parse(ctl.String)
+    if not creds then return np_status("AirPlay credentials invalid") end
+    save(creds)
+    if h.ready() then np.start() end
+  end
+
+  led(false)
+  clear()
+  np_status(load() and "Waiting for the remote connection" or "Pair to enable Now Playing")
+  return np
+end
+
+return M
+
+end
+
 __modules["plugin.controller"] = function(require) -- src/plugin/controller.lua
 -- Runtime controller for the Apple TV IP plugin: wires discovery, pairing,
 -- pair-verify and the encrypted session to Q-SYS sockets, timers and the
@@ -4581,6 +6197,7 @@ local credentials = require("companion.credentials")
 local tlv8 = require("codec.tlv8")
 local apps_mod = require("plugin.apps")
 local keyboard = require("companion.keyboard")
+local nowplaying = require("plugin.nowplaying")
 
 local M = {}
 
@@ -4716,6 +6333,16 @@ function M.start(env)
 
   local sock, reader, udp
   local session, setup, verify
+  local found -- {ip, port, name}: the Apple TV discovery found
+
+  -- Now Playing over AirPlay (only with the Now Playing property on).
+  local np = nowplaying.new({
+    env = env, Controls = C, log = log, storage_key = storage_key,
+    read_file = read_file, write_file = write_file,
+    remove_file = function(path) if env.os and env.os.remove then pcall(env.os.remove, path) end end,
+    target = function() return found end,
+    ready = function() return self.state == "ready" end,
+  })
 
   local function after(delay, fn)
     local g = self.generation
@@ -4743,6 +6370,7 @@ function M.start(env)
     close_socket()
     session, setup, verify = nil, nil, nil
     if self.clear_feedback then self.clear_feedback() end
+    np:stop()
   end
 
   local function write(bytes)
@@ -4764,8 +6392,6 @@ function M.start(env)
   end
 
   ------------------------------------------------------------ discovery
-
-  local found -- {ip, port, name}
 
   local function on_mdns(_, packet)
     if self.state ~= "discovering" then return end
@@ -5001,6 +6627,7 @@ function M.start(env)
     C.Connected.Boolean = true
     C.Connected.Value = 1
     fetch_apps()
+    np:start()
   end
 
   -- Run the startup requests one after another, as pyatv does.
@@ -5131,7 +6758,8 @@ function M.start(env)
       local ok, err = setup:on_m2(msg)
       if not ok then return pair_fail(err) end
       self.pair_step = "pin"
-      status(S.INITIALIZING, "Pairing… enter the PIN shown on the TV")
+      status(S.INITIALIZING, np.enabled and "Pairing… enter PIN 1 of 2 shown on the TV"
+        or "Pairing… enter the PIN shown on the TV")
       if C.PIN.String:match("^%d%d%d%d$") and self.pin_ready then self.submit_pin() end
     elseif state == 4 then
       local ok, err = setup:on_m4(msg)
@@ -5143,6 +6771,7 @@ function M.start(env)
         save(creds)
         log("paired")
         reset()
+        if np.enabled then return self.pair_airplay() end
         self.pairing = false
         self.state = "idle"
         self.connect_now()
@@ -5162,6 +6791,21 @@ function M.start(env)
         if not ok then fail("session error: " .. tostring(session and session.err), true) end
       end, function(e) fail("session error: " .. tostring(e), true) end)
     end
+  end
+
+  -- Step 2 of 2 with Now Playing on: pair AirPlay on the same Apple TV.
+  function self.pair_airplay()
+    self.state = "pairing_airplay"
+    C.PIN.String = ""
+    status(S.INITIALIZING, "Pairing… starting step 2 of 2")
+    np:pair(function()
+      status(S.INITIALIZING, "Pairing… enter PIN 2 of 2 shown on the TV")
+    end, function(ok, err)
+      self.pairing = false
+      self.state = "idle"
+      if not ok then log("Now Playing pairing failed: " .. tostring(err)) end
+      self.connect_now()
+    end)
   end
 
   function self.submit_pin()
@@ -5292,12 +6936,21 @@ function M.start(env)
 
   C.Pair.EventHandler = function() start_pairing() end
   C.PIN.EventHandler = function()
+    if self.state == "pairing_airplay" then
+      local pin = C.PIN.String:match("^%s*(%d%d%d%d)%s*$")
+      if pin and np:pin(pin) then
+        C.PIN.String = ""
+        status(S.INITIALIZING, "Pairing… working, step 2 of 2 (about 15 s)")
+      end
+      return
+    end
     self.pin_ready = true
     self.submit_pin()
   end
   C.Unpair.EventHandler = function()
     reset()
     save(nil)
+    np:unpair()
     self.state = "idle"
     status(S.COMPROMISED, "Not paired")
   end
@@ -5342,8 +6995,10 @@ controller.start({
   io = io,
   dir = dir,
   os = os,
+  Network = rawget(_G, "Network"),
   -- Only set by the end-to-end test (tests/e2e/run.lua); nil on a Core.
   mdns_port = rawget(_G, "APPLETV_TEST_MDNS_PORT"),
+  airplay_port = rawget(_G, "APPLETV_TEST_AIRPLAY_PORT"),
 })
 
 end

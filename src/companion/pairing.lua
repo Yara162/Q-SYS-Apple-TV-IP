@@ -24,6 +24,13 @@
 --
 -- M5 carries our display name (TLV 0x11, an OPACK {name = ...}), which the
 -- Apple TV shows under Settings > Remotes and Devices.
+--
+-- AirPlay 2 uses the same exchange over HTTP (pyatv
+-- protocols/airplay/auth/hap.py): pairing.setup({ airplay = true }) and
+-- pairing.verify(creds, { airplay = true }) produce and accept raw TLV8
+-- bodies instead of frames, and the verify keeps the shared secret for
+--   v:derive_task(salt, out_info, in_info) -> task: { out, in } keys
+-- (HKDF-SHA512, as pyatv's verify2) for the control and channel connections.
 
 local task = require("task")
 local srp = require("crypto.srp")
@@ -67,8 +74,10 @@ local function auth_frame(frame_type, tlv_items, extra_key, extra_value)
   return frame.header(frame_type, #payload) .. payload
 end
 
--- The TLV8 pairing data of a received message, or nil, err.
+-- The TLV8 pairing data of a received message (an OPACK dict, or for AirPlay
+-- the raw TLV8 body), or nil, err.
 local function pairing_data(msg)
+  if type(msg) == "string" then return tlv8.decode(msg) end
   local pd = type(msg) == "table" and msg._pd
   if opack.kind(pd) ~= "bytes" then return nil, "no pairing data in message" end
   local items, err = tlv8.decode(pd.data)
@@ -92,17 +101,23 @@ local function uuid()
   return s:sub(1, 8) .. "-" .. s:sub(9, 12) .. "-" .. s:sub(13, 16) .. "-" .. s:sub(17, 20) .. "-" .. s:sub(21, 32)
 end
 
+-- A message to send: a Companion auth frame, or for AirPlay the TLV8 alone.
+local function wrap(self, frame_type, tlv_items, extra_key, extra_value)
+  if self.airplay then return tlv8.encode(tlv_items) end
+  return auth_frame(frame_type, tlv_items, extra_key, extra_value)
+end
+
 ---------------------------------------------------------------- pair-setup
 
 local Setup = {}
 Setup.__index = Setup
 
-function M.setup()
-  return setmetatable({}, Setup)
+function M.setup(opts)
+  return setmetatable({ airplay = opts and opts.airplay }, Setup)
 end
 
 function Setup:m1()
-  return auth_frame(frame.T.ps_start, { { T.method, "\0" }, { T.state, "\1" } }, "_pwTy", 1)
+  return wrap(self, frame.T.ps_start, { { T.method, "\0" }, { T.state, "\1" } }, "_pwTy", 1)
 end
 
 function Setup:on_m2(msg)
@@ -132,7 +147,7 @@ function Setup:m3_task(pin)
           self.err = self.client.err or "SRP failed"
           return false
         end
-        return auth_frame(frame.T.ps_next, {
+        return wrap(self, frame.T.ps_next, {
           { T.state, "\3" },
           { T.public_key, self.client:public_key() },
           { T.proof, m1 },
@@ -175,7 +190,7 @@ function Setup:m5_task()
           { T.name, opack.encode(name) },
         })
         local encrypted = aead.seal(self.session_key, aead.label_nonce("PS-Msg05"), inner)
-        return auth_frame(frame.T.ps_next, { { T.state, "\5" }, { T.encrypted_data, encrypted } }, "_pwTy", 1)
+        return wrap(self, frame.T.ps_next, { { T.state, "\5" }, { T.encrypted_data, encrypted } }, "_pwTy", 1)
       end, AEAD + CODEC },
   })
 end
@@ -222,8 +237,8 @@ end
 local Verify = {}
 Verify.__index = Verify
 
-function M.verify(creds)
-  return setmetatable({ creds = creds }, Verify)
+function M.verify(creds, opts)
+  return setmetatable({ creds = creds, airplay = opts and opts.airplay }, Verify)
 end
 
 function Verify:m1_task()
@@ -232,7 +247,7 @@ function Verify:m1_task()
     function() return x25519.public_key_task(self.secret) end,
     { function(pub)
         self.public = pub
-        return auth_frame(frame.T.pv_start, { { T.state, "\1" }, { T.public_key, pub } }, "_auTy", 4)
+        return wrap(self, frame.T.pv_start, { { T.state, "\1" }, { T.public_key, pub } }, "_auTy", 4)
       end, CODEC },
   })
 end
@@ -258,6 +273,7 @@ function Verify:m2_task(msg)
     function() return x25519.shared_task(self.secret, atv_public) end,
     { function(result)
         shared = result
+        self.shared = shared
         key = hkdf.key("Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info", shared)
       end, HKDF },
     { function()
@@ -287,14 +303,22 @@ function Verify:m2_task(msg)
         self.m3_enc = aead.seal(key, aead.label_nonce("PV-Msg03"), inner)
       end, AEAD + CODEC },
     { function()
-        if self.err then return end
+        if self.err or self.airplay then return end
         self.out_key = hkdf.key("", "ClientEncrypt-main", shared)
       end, HKDF },
     { function()
         if self.err then return false end
-        self.in_key = hkdf.key("", "ServerEncrypt-main", shared)
-        return auth_frame(frame.T.pv_next, { { T.state, "\3" }, { T.encrypted_data, self.m3_enc } })
+        if not self.airplay then self.in_key = hkdf.key("", "ServerEncrypt-main", shared) end
+        return wrap(self, frame.T.pv_next, { { T.state, "\3" }, { T.encrypted_data, self.m3_enc } })
       end, HKDF + CODEC },
+  })
+end
+
+function Verify:derive_task(salt, out_info, in_info)
+  local keys = {}
+  return task.seq({
+    { function() keys.out = hkdf.key(salt, out_info, self.shared) end, HKDF },
+    { function() keys["in"] = hkdf.key(salt, in_info, self.shared); return keys end, HKDF },
   })
 end
 

@@ -6,8 +6,9 @@ local function load_definition()
   dofile("src/plugin/definition.lua")
 end
 
-local function props(apps, page)
-  return { ["App Buttons"] = { Value = apps }, page_index = page and { Value = page } or nil }
+local function props(apps, page, np)
+  return { ["App Buttons"] = { Value = apps }, page_index = page and { Value = page } or nil,
+    ["Now Playing"] = { Value = np == true } }
 end
 
 t.test("every control has exactly one place across the pages", function()
@@ -111,9 +112,11 @@ end)
 
 t.test("every control and graphic stays inside its page's background", function()
   load_definition()
-  for _, n in ipairs({ 0, 8, 50 }) do
-    for i, page in ipairs(GetPages(props(n))) do
-      local layout, graphics = GetControlLayout(props(n, i))
+  for _, n in ipairs({ 0, 8, 50, -8 }) do
+    local np = n < 0
+    n = math.abs(n)
+    for i, page in ipairs(GetPages(props(n, nil, np))) do
+      local layout, graphics = GetControlLayout(props(n, i, np))
       local bw, bh = graphics[1].Size[1], graphics[1].Size[2]
       local function inside(what, pos, size)
         t.ok(pos[1] >= 0 and pos[2] >= 0 and pos[1] + size[1] <= bw and pos[2] + size[2] <= bh,
@@ -127,4 +130,36 @@ t.test("every control and graphic stays inside its page's background", function(
       end
     end
   end
+end)
+
+t.test("Now Playing property adds the page, its controls, and the AirPlay setup row", function()
+  load_definition()
+  local np_prop
+  for _, p in ipairs(GetProperties()) do if p.Name == "Now Playing" then np_prop = p end end
+  t.eq(np_prop.Type, "boolean"); t.eq(np_prop.Value, false)
+  local function names(np)
+    local out = {}
+    for _, p in ipairs(GetPages(props(8, nil, np))) do out[#out + 1] = p.name end
+    return table.concat(out, ",")
+  end
+  t.eq(names(true), "Setup,Remote,Now Playing,Keyboard,Apps,About")
+  t.eq(names(false), "Setup,Remote,Keyboard,Apps,About")
+  local placed = {}
+  for i in ipairs(GetPages(props(8, nil, true))) do
+    for name in pairs((GetControlLayout(props(8, i, true)))) do
+      t.ok(not placed[name], name .. " placed twice")
+      placed[name] = true
+    end
+  end
+  local nowplaying = require("plugin.nowplaying")
+  local ctls = {}
+  for _, c in ipairs(GetControls(props(8, nil, true))) do
+    ctls[c.Name] = c
+    if not c.Name:match("^App%d%dName$") then t.ok(placed[c.Name], "no place for " .. c.Name) end
+  end
+  for _, n in ipairs(nowplaying.TEXT_OUTPUTS) do t.ok(ctls[n], n) end
+  for _, n in ipairs(nowplaying.BUTTONS) do t.ok(ctls[n], n) end
+  for _, n in ipairs({ "NPStatus", "NPProgress", "AirPlayCredentials", "NowPlayingConnected" }) do t.ok(ctls[n], n) end
+  t.eq(ctls.NPProgress.Max, 1000)
+  for _, c in ipairs(GetControls(props(8, nil, false))) do t.ok(not c.Name:find("^NP"), c.Name) end
 end)

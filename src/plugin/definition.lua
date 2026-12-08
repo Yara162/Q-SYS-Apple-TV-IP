@@ -4,12 +4,18 @@
 -- Core; no bridge PC, IR emitter or extra hardware.
 --
 -- PAGES: Setup (status, discovery, pairing), Remote (keys, volume, track, skip, scrub,
---   available-control LEDs), Keyboard (types into the Apple TV's active text field), Apps
---   (App Buttons slots that open apps, pre-filled from the apps installed on the Apple TV), About.
+--   available-control LEDs), Now Playing (with the Now Playing property: app, title, artist,
+--   album, genre, state, position and seek bar, repeat, shuffle), Keyboard (types into the Apple
+--   TV's active text field), Apps (App Buttons slots that open apps, pre-filled from the apps
+--   installed on the Apple TV), About.
 -- DISCOVERY: by Apple TV name over mDNS, or by IP address.
--- PAIRING: press Pair, type the PIN shown on the TV. Credentials are kept in the plugin and in
---   media/AppleTV-IP/ on the Core, so they survive a redeploy.
--- SCOPE: no Sleep button (commission Apple TVs to never sleep), no AirPlay, no Siri audio.
+-- PAIRING: press Pair, type the PIN shown on the TV (with Now Playing on, a second PIN follows
+--   for AirPlay). Credentials are kept in the plugin and in media/AppleTV-IP/ on the Core, so
+--   they survive a redeploy.
+-- NOW PLAYING: read over AirPlay 2's remote-control channel (MRP), as the iPhone does; no
+--   audio or video is streamed.
+-- SCOPE: no Sleep button (commission Apple TVs to never sleep), no AirPlay streaming, no Siri
+--   audio.
 --
 -- Made by YZ at the SmartSpaces programming department. Provided as-is, without warranty.
 -- Copyright (c) 2026 YZ, SmartSpaces. MIT License: see LICENSE, or the plugin's About page.
@@ -20,12 +26,12 @@
 
 PluginInfo = {
   Name = "Smart Spaces WI~Apple TV IP",
-  Version = "1.2.1",
-  BuildVersion = "1.2.1.0",
+  Version = "1.3.0",
+  BuildVersion = "1.3.0.0",
   -- No version in the Id: Designer matches placed instances to the installed plugin by Id, so a
   -- stable Id lets a new version update a design in place instead of needing a re-drag.
   Id = "smartspaces.appletv-ip",
-  Description = "Apple TV control over the network (Companion protocol): PIN pairing from the panel, remote keys, status. No bridge or IR needed. MIT License.",
+  Description = "Apple TV control over the network (Companion protocol): PIN pairing from the panel, remote keys, keyboard, apps, and Now Playing over AirPlay. No bridge or IR needed. MIT License.",
   Author = "Smart Spaces WI",
   Manufacturer = "Apple",
   ShowDebug = true,
@@ -52,12 +58,15 @@ local function prop(props, name, default)
 end
 
 local function app_count(props) return prop(props, "App Buttons", 8) end
+local function now_playing(props) return prop(props, "Now Playing", false) == true end
 
 -- Slot control names, two-digit like the Hue plugin's so the pins sort.
 function AppKey(i, field) return string.format("App%02d%s", i, field) end
 
 function PageNames(props)
-  local pages = { "Setup", "Remote", "Keyboard" }
+  local pages = { "Setup", "Remote" }
+  if now_playing(props) then pages[#pages + 1] = "Now Playing" end
+  pages[#pages + 1] = "Keyboard"
   if app_count(props) > 0 then pages[#pages + 1] = "Apps" end
   pages[#pages + 1] = "About"
   return pages
@@ -74,6 +83,7 @@ end
 function GetProperties()
   return {
     { Name = "App Buttons", Type = "integer", Min = 0, Max = MAX_APPS, Value = 8 },
+    { Name = "Now Playing", Type = "boolean", Value = false },
     { Name = "Debug Output", Type = "enum", Choices = { "Off", "On" }, Value = "Off" },
   }
 end
@@ -101,6 +111,11 @@ local KEY_ROWS = {
   { "A", "S", "D", "F", "G", "H", "J", "K", "L", "@" },
   { "Z", "X", "C", "V", "B", "N", "M", ".", "-", "_" },
 }
+-- Now Playing outputs and buttons (with the Now Playing property on).
+NP_TEXT = { "NPStatus", "NPApp", "NPTitle", "NPArtist", "NPAlbum", "NPGenre", "NPState", "NPPosition",
+  "NPDuration", "NPRepeat", "NPShuffle" }
+NP_BUTTONS = { "NPPlayPause", "NPPrevious", "NPNext", "NPRepeatButton", "NPShuffleButton" }
+
 local KEY_NAMES = { ["@"] = "KeyAt", ["."] = "KeyDot", ["-"] = "KeyDash", ["_"] = "KeyUnderscore" }
 local function key_control(ch) return KEY_NAMES[ch] or ("Key" .. ch) end
 
@@ -126,6 +141,17 @@ function GetControls(props)
   end
   for _, led in ipairs(AVAIL) do
     ctls[#ctls + 1] = { Name = led, ControlType = "Indicator", IndicatorType = "Led", PinStyle = "Output", UserPin = true, Count = 1 }
+  end
+  if now_playing(props) then
+    ctls[#ctls + 1] = { Name = "AirPlayCredentials", ControlType = "Text", PinStyle = "Both", UserPin = true, Count = 1 }
+    ctls[#ctls + 1] = { Name = "NowPlayingConnected", ControlType = "Indicator", IndicatorType = "Led", PinStyle = "Output", UserPin = true, Count = 1 }
+    for _, name in ipairs(NP_TEXT) do
+      ctls[#ctls + 1] = { Name = name, ControlType = "Indicator", IndicatorType = "Text", PinStyle = "Output", UserPin = true, Count = 1 }
+    end
+    ctls[#ctls + 1] = { Name = "NPProgress", ControlType = "Knob", ControlUnit = "Integer", Min = 0, Max = 1000, PinStyle = "Both", UserPin = true, Count = 1 }
+    for _, name in ipairs(NP_BUTTONS) do
+      ctls[#ctls + 1] = { Name = name, ControlType = "Button", ButtonType = "Trigger", PinStyle = "Input", UserPin = true, Count = 1 }
+    end
   end
   ctls[#ctls + 1] = { Name = "KeyboardActive", ControlType = "Indicator", IndicatorType = "Led", PinStyle = "Output", UserPin = true, Count = 1 }
   ctls[#ctls + 1] = { Name = "KeyboardText", ControlType = "Indicator", IndicatorType = "Text", PinStyle = "Output", UserPin = true, Count = 1 }
@@ -184,10 +210,10 @@ local function button(layout, name, pretty, legend, x, y, w, h)
     Color = UI.Btn, FontSize = 11 }
 end
 
-local function setupLayout()
+local function setupLayout(props)
   local layout, graphics = {}, {}
   local w, pad = 400, 8
-  background(graphics, w, 180)
+  background(graphics, w, now_playing(props) and 204 or 180)
   title(graphics, "APPLE TV SETUP", pad, w)
 
   label(graphics, "Status", pad, 34, 90)
@@ -205,6 +231,50 @@ local function setupLayout()
   button(layout, "Unpair", "Pairing~Unpair", "Unpair", 305, 112, 70, 22)
   label(graphics, "Credentials", pad, 144, 90)
   field(layout, "Credentials", "Pairing~Credentials", 105, 144, 270)
+  if now_playing(props) then
+    label(graphics, "AirPlay creds", pad, 174, 90)
+    field(layout, "AirPlayCredentials", "Pairing~AirPlay Credentials", 105, 174, 240)
+    layout["NowPlayingConnected"] = { PrettyName = "Now Playing~Connected", Style = "Led", Position = { 355, 174 }, Size = { 18, 18 } }
+  end
+  return layout, graphics
+end
+
+local function nowPlayingLayout()
+  local layout, graphics = {}, {}
+  local w, pad = 400, 8
+  background(graphics, w, 300)
+  title(graphics, "APPLE TV NOW PLAYING", pad, w)
+  local rows = { { "NPApp", "App" }, { "NPTitle", "Title" }, { "NPArtist", "Artist" }, { "NPAlbum", "Album" },
+    { "NPGenre", "Genre" }, { "NPState", "State" } }
+  for i, r in ipairs(rows) do
+    local y = 34 + (i - 1) * 22
+    label(graphics, r[2], pad, y, 70)
+    layout[r[1]] = { PrettyName = "Now Playing~" .. r[2], Style = "Text", Position = { 85, y }, Size = { w - 85 - pad, 18 },
+      Color = UI.Readout, FontSize = 11, HTextAlign = "Left" }
+  end
+  label(graphics, "Repeat", pad, 166, 70)
+  layout["NPRepeat"] = { PrettyName = "Now Playing~Repeat", Style = "Text", Position = { 85, 166 }, Size = { 100, 18 },
+    Color = UI.Readout, FontSize = 11, HTextAlign = "Left" }
+  label(graphics, "Shuffle", 195, 166, 70)
+  layout["NPShuffle"] = { PrettyName = "Now Playing~Shuffle", Style = "Text", Position = { 272, 166 }, Size = { w - 272 - pad, 18 },
+    Color = UI.Readout, FontSize = 11, HTextAlign = "Left" }
+
+  layout["NPPosition"] = { PrettyName = "Now Playing~Position", Style = "Text", Position = { pad, 196 }, Size = { 60, 18 },
+    Color = UI.Readout, FontSize = 10, HTextAlign = "Right" }
+  layout["NPProgress"] = { PrettyName = "Now Playing~Seek", Style = "Fader", Position = { 74, 196 }, Size = { w - 148, 18 } }
+  layout["NPDuration"] = { PrettyName = "Now Playing~Duration", Style = "Text", Position = { w - pad - 60, 196 }, Size = { 60, 18 },
+    Color = UI.Readout, FontSize = 10, HTextAlign = "Left" }
+
+  local bw, gap = 72, 5
+  local x0 = (w - (5 * bw + 4 * gap)) // 2
+  local buttons = { { "NPPrevious", "Previous", "Prev" }, { "NPPlayPause", "Play/Pause", "Play/Pause" },
+    { "NPNext", "Next", "Next" }, { "NPRepeatButton", "Repeat", "Repeat" }, { "NPShuffleButton", "Shuffle", "Shuffle" } }
+  for i, b in ipairs(buttons) do
+    button(layout, b[1], "Now Playing~" .. b[2], b[3], x0 + (i - 1) * (bw + gap), 226, bw, 34)
+  end
+  label(graphics, "Status", pad, 272, 70)
+  layout["NPStatus"] = { PrettyName = "Now Playing~Status", Style = "Text", Position = { 85, 272 }, Size = { w - 85 - pad, 18 },
+    Color = UI.Dim, FontSize = 10, HTextAlign = "Left" }
   return layout, graphics
 end
 
@@ -362,5 +432,6 @@ function GetControlLayout(props)
   if page == "Remote" then return remoteLayout() end
   if page == "Keyboard" then return keyboardLayout() end
   if page == "Apps" then return appsLayout(props) end
-  return setupLayout()
+  if page == "Now Playing" then return nowPlayingLayout() end
+  return setupLayout(props)
 end

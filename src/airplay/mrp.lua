@@ -4,9 +4,9 @@
 --
 -- Builders return encoded ProtocolMessages (msg_uid: optional fixed
 -- uniqueIdentifier, for tests):
---   mrp.device_info(name, device_uid, msg_uid)
+--   mrp.device_info(name, device_uid, msg_uid, identifier)
 --   mrp.set_connection_state(msg_uid)
---   mrp.client_updates_config(msg_uid)
+--   mrp.client_updates_config(msg_uid, identifier)
 --   mrp.command(cmd, options, msg_uid)      options: CommandOptions items
 --   mrp.seek(seconds), mrp.set_repeat(mode), mrp.set_shuffle(mode)
 --
@@ -55,34 +55,38 @@ function M.uuid()
   return h:sub(1, 8) .. "-" .. h:sub(9, 12) .. "-" .. h:sub(13, 16) .. "-" .. h:sub(17, 20) .. "-" .. h:sub(21)
 end
 
-local function message(type_, inner, msg_uid)
-  return pb.encode({
-    { 1, "varint", type_ }, { 4, "varint", 0 }, { 85, "string", msg_uid or M.uuid() },
-    { EXT[type_], "msg", inner },
-  })
+-- identifier (field 2) marks a request whose reply carries it back, as
+-- pyatv's send_and_receive does.
+local function message(type_, inner, msg_uid, identifier)
+  local items = { { 1, "varint", type_ } }
+  if identifier then items[#items + 1] = { 2, "string", identifier } end
+  items[#items + 1] = { 4, "varint", 0 }
+  items[#items + 1] = { 85, "string", msg_uid or M.uuid() }
+  items[#items + 1] = { EXT[type_], "msg", inner }
+  return pb.encode(items)
 end
 
 -- pyatv messages.device_information with its default InfoSettings (an
 -- iPhone running the TV Remote app), and our name.
-function M.device_info(name, device_uid, msg_uid)
+function M.device_info(name, device_uid, msg_uid, identifier)
   return message(M.TYPE.device_info, {
     { 1, "string", device_uid }, { 2, "string", name }, { 3, "string", "iPhone" },
     { 4, "string", "18G82" }, { 5, "string", "com.apple.TVRemote" }, { 6, "string", "344.28" },
     { 7, "varint", 1 }, { 8, "varint", 108 }, { 9, "varint", true }, { 10, "varint", true },
     { 12, "string", "com.apple.TVMusic" }, { 13, "varint", true }, { 14, "varint", true },
     { 15, "varint", true }, { 17, "varint", 2 }, { 21, "varint", 1 }, { 22, "varint", 1 },
-  }, msg_uid)
+  }, msg_uid, identifier)
 end
 
 function M.set_connection_state(msg_uid)
   return message(M.TYPE.set_connection_state, { { 1, "varint", 2 } }, msg_uid) -- Connected
 end
 
-function M.client_updates_config(msg_uid)
+function M.client_updates_config(msg_uid, identifier)
   return message(M.TYPE.client_updates_config, {
     { 1, "varint", true }, { 2, "varint", false }, { 3, "varint", true },
     { 4, "varint", true }, { 5, "varint", true },
-  }, msg_uid)
+  }, msg_uid, identifier)
 end
 
 -- options: CommandOptions fields as protobuf.encode items, or nil.
@@ -233,6 +237,12 @@ end
 
 handlers[M.TYPE.update_client] = function(self, m)
   self:client(pb.msg(m, 1) or {})
+end
+
+-- The type of an encoded ProtocolMessage, or nil.
+function M.type_of(raw)
+  local f = pb.decode(raw)
+  return f and pb.int(f, 1)
 end
 
 function State:handle(raw)

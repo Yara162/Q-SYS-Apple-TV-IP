@@ -227,3 +227,27 @@ t.test("pair-setup tasks fit the Core's execution cap", function()
   t.ok(l1 < 150000, "largest " .. l1)
   print("      pair-setup M3: " .. c1 .. " timer callbacks")
 end)
+
+---------------------------------------------------------------- AirPlay mode
+
+t.test("AirPlay pair-setup M1 is a raw TLV body (method 0, state 1)", function()
+  local body = pairing.setup({ airplay = true }):m1()
+  t.eq(body, tlv8.encode({ { T.method, "\0" }, { T.state, "\1" } }))
+end)
+
+t.test("AirPlay pair-verify sends raw TLV and derives pyatv's channel keys", function()
+  local v = pairing.verify(CREDS, { airplay = true })
+  local m1 = tlv8.decode(task.sync(v:m1_task()))
+  t.eq(m1[T.state], "\1")
+  local m2, shared, key = atv_m2(m1[T.public_key])
+  local m3 = task.sync(v:m2_task(m2._pd.data)) -- the HTTP body: TLV8 only
+  t.ok(m3, v.err)
+  local items = tlv8.decode(m3)
+  t.eq(items[T.state], "\3")
+  local inner = tlv8.decode(aead.open(key, aead.label_nonce("PV-Msg03"), items[T.encrypted_data]))
+  t.eq(inner[T.identifier], CREDS.client_id)
+  t.eq(v:on_m4(tlv8.encode({ { T.state, "\4" } })), true)
+  local keys = task.sync(v:derive_task("Control-Salt", "Control-Write-Encryption-Key", "Control-Read-Encryption-Key"))
+  t.eq(keys.out, hkdf.key("Control-Salt", "Control-Write-Encryption-Key", shared))
+  t.eq(keys["in"], hkdf.key("Control-Salt", "Control-Read-Encryption-Key", shared))
+end)

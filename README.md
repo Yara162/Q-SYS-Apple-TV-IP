@@ -9,7 +9,7 @@ Copy `dist/AppleTV-IP.qplug` to `Documents\QSC\Q-Sys Designer\Plugins` (or doubl
 
 ## Status
 
-Version 1.2.1: `dist/AppleTV-IP.qplug`. It finds an Apple TV on the network, pairs with the PIN shown on the TV, connects, and shows status (Setup page); sends the d-pad, OK, Menu, Home, Play/Pause, Previous, Next, skip ±10 s, rewind/fast-forward and volume steps, with available-control LEDs (Remote page); types into the Apple TV's text fields (Keyboard page); and opens apps from up to 50 buttons pre-filled from the apps installed on the Apple TV (Apps page). Setup and pairing steps are in [docs/SETUP.md](docs/SETUP.md).
+Version 1.3.0: `dist/AppleTV-IP.qplug`. It finds an Apple TV on the network, pairs with the PIN shown on the TV, connects, and shows status (Setup page); sends the d-pad, OK, Menu, Home, Play/Pause, Previous, Next, skip ±10 s, rewind/fast-forward and volume steps, with available-control LEDs (Remote page); shows what is playing (app, title, artist, album, genre, state, position with a seek bar, repeat, shuffle) and controls it, read over AirPlay 2 like the iPhone does (Now Playing page, with the Now Playing property; pairing then asks for a second PIN); types into the Apple TV's text fields (Keyboard page); and opens apps from up to 50 buttons pre-filled from the apps installed on the Apple TV (Apps page). Setup and pairing steps are in [docs/SETUP.md](docs/SETUP.md).
 
 ## Tested On
 
@@ -49,7 +49,10 @@ The expected values in `tests/vectors/` come from pyatv's own Python libraries. 
 ```
 pip install cryptography "srptools<2" pyatv==0.18.0
 python3 tools/gen_vectors.py
+python3 tools/gen_mrp_capture.py <atvremote --debug log>   # tests/vectors/mrp_capture.lua
 ```
+
+`gen_mrp_capture.py` rebuilds the Now Playing messages of an `atvremote --debug` log and records pyatv's own state after each one. Such a log holds Apple account details: keep it out of the repository; the script keeps only the fields the plugin reads.
 
 To check the code on a real Core, build `dist/core-check.lua` with `tools/build_core_check.sh` (it is also committed). Paste it into a Control Script component and run it: it checks each primitive against a known answer and prints a timing table to the debug output. Run it first under the simulated Core cap with `lua5.3 tools/sim_core.lua dist/core-check.lua`.
 
@@ -60,8 +63,9 @@ Source layout:
 | Path | Holds |
 | --- | --- |
 | `src/crypto/` | SHA-512/HMAC, HKDF, ChaCha20-Poly1305, X25519, Ed25519, big integers, SRP |
-| `src/codec/` | TLV8, OPACK, Companion frames |
+| `src/codec/` | TLV8, OPACK, Companion frames, binary plists, protobuf |
 | `src/net/`, `src/companion/` | mDNS discovery, pairing, encrypted session, credentials |
+| `src/airplay/` | AirPlay 2 for Now Playing: HAP framing, HTTP/RTSP, data stream frames, MRP messages and the now-playing model, the session |
 | `src/runtime/`, `src/plugin/` | Task worker, random bytes, plugin definition and controller |
 | `src/vendor/plc/` | Vendored Pure Lua Crypto files (MIT) |
 | `tests/` | Test runner, tests, generated vectors, benchmark, fake Q-SYS environment, end-to-end test |

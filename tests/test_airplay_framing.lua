@@ -99,3 +99,12 @@ for _, kind in ipairs({ "sync", "sync2", "bare" }) do
     t.eq(r:next(), nil)
   end)
 end
+
+t.test("HAP seal_task matches seal and keeps counters", function()
+  local v = DS.hap
+  local h = hap.new(H(v.key), ("\0"):rep(32))
+  local a = h:seal_task(H(v.plain):sub(1, 1500))
+  local b = h:seal_task(H(v.plain):sub(1501))
+  t.eq(t.hex(task.sync(a) .. task.sync(b)), t.hex(hap.new(H(v.key), ("\0"):rep(32)):seal(H(v.plain):sub(1, 1500)) ..
+    (function() local x = hap.new(H(v.key), ("\0"):rep(32)); x.out_n = 2; return x:seal(H(v.plain):sub(1501)) end)()))
+end)

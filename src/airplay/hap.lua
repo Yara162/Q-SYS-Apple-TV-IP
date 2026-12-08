@@ -7,6 +7,7 @@
 --   local h = hap.new(out_key, in_key)
 --   h:seal(plain) -> bytes          outgoing data, sealed at once (requests
 --                                   and commands are small)
+--   h:seal_task(plain) -> task      the same, as a task: bytes
 --   h:receive_task(bytes) -> task   buffer incoming bytes and decrypt every
 --                                   complete block; result: the plaintext
 --                                   ("" if no block is complete yet), or
@@ -39,6 +40,22 @@ function Hap:seal(plain)
     self.out_n = self.out_n + 1
   end
   return table.concat(out)
+end
+
+-- The same as a task (counters are taken now, so tasks made in order send
+-- in order).
+function Hap:seal_task(plain)
+  local steps, out = {}, {}
+  for pos = 1, math.max(#plain, 1), M.BLOCK do
+    local block = plain:sub(pos, pos + M.BLOCK - 1)
+    local aad = string.pack("<I2", #block)
+    local n = self.out_n
+    self.out_n = n + 1
+    steps[#steps + 1] = function() return aead.seal_task(self.out_key, aead.hap_nonce(n), block, aad) end
+    steps[#steps + 1] = function(sealed) out[#out + 1] = aad .. sealed end
+  end
+  steps[#steps + 1] = function() return table.concat(out) end
+  return task.seq(steps)
 end
 
 function Hap:buffered()
