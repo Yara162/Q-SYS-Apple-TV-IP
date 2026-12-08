@@ -503,6 +503,13 @@ class DataSide(HapLink):
             client = messages.create(pb.ProtocolMessage.SET_NOW_PLAYING_CLIENT_MESSAGE)
             pb.extract_inner(client).client.bundleIdentifier = "com.apple.TVMusic"
             self.send_protobuf(client)
+            # As the Apple TV does: name Music's player as the active one.
+            player = messages.create(pb.ProtocolMessage.SET_NOW_PLAYING_PLAYER_MESSAGE)
+            path = pb.extract_inner(player).playerPath
+            path.client.bundleIdentifier = "com.apple.TVMusic"
+            path.player.identifier = "Music"
+            path.player.displayName = "Music"
+            self.send_protobuf(player)
             self.send_state()
         elif msg.type == pb.ProtocolMessage.SEND_COMMAND_MESSAGE:
             cmd = inner.command
