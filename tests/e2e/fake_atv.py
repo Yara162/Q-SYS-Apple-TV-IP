@@ -310,9 +310,10 @@ class HapLink(asyncio.Protocol):
         self.transport.write(self.hap.encrypt(data) if self.hap else data)
 
 
-def channel_keys(shared, salt, read_info, write_info):
-    """Keys for the receiver's end: it reads what the client writes."""
-    return hkdf_expand(salt, write_info, shared), hkdf_expand(salt, read_info, shared)
+def server_keys(shared, salt, client_out_info, client_in_info):
+    """(output, input) keys for the receiver: the mirror of the client's
+    (pyatv setup_channel's output_info and input_info)."""
+    return hkdf_expand(salt, client_in_info, shared), hkdf_expand(salt, client_out_info, shared)
 
 
 class FakeAirPlay(FakeConnection, HapLink):
@@ -363,8 +364,8 @@ class FakeAirPlay(FakeConnection, HapLink):
         body = self.pending_body or b""
         self.respond(request, 200, body, "application/octet-stream")
         if self.shared is not None and self.hap is None and suffix == "verify" and seqno == 3:
-            self.set_keys(*channel_keys(self.shared, "Control-Salt", "Control-Read-Encryption-Key",
-                                        "Control-Write-Encryption-Key"))
+            self.set_keys(*server_keys(self.shared, "Control-Salt", "Control-Write-Encryption-Key",
+                                       "Control-Read-Encryption-Key"))
             emit("AP VERIFIED")
 
     def enable_encryption(self, output_key, input_key):
@@ -408,7 +409,7 @@ class FakeAirPlay(FakeConnection, HapLink):
             self.respond(request, 400)
 
     async def setup_events(self, request):
-        keys = channel_keys(self.shared, "Events-Salt", "Events-Write-Encryption-Key", "Events-Read-Encryption-Key")
+        keys = server_keys(self.shared, "Events-Salt", "Events-Read-Encryption-Key", "Events-Write-Encryption-Key")
         server = await asyncio.get_running_loop().create_server(lambda: EventSide(keys), "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
         self.respond(request, 200, plistlib.dumps({"eventPort": port}, fmt=plistlib.FMT_BINARY),
@@ -418,8 +419,8 @@ class FakeAirPlay(FakeConnection, HapLink):
         stream = body["streams"][0]
         if stream.get("type") != 130 or stream.get("controlType") != 2:
             emit(f"ERROR SETUP streams {stream}")
-        keys = channel_keys(self.shared, "DataStream-Salt" + str(stream["seed"]),
-                            "DataStream-Input-Encryption-Key", "DataStream-Output-Encryption-Key")
+        keys = server_keys(self.shared, "DataStream-Salt" + str(stream["seed"]),
+                           "DataStream-Output-Encryption-Key", "DataStream-Input-Encryption-Key")
         server = await asyncio.get_running_loop().create_server(lambda: DataSide(keys), "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
         reply = {"streams": [{"dataPort": port, "type": 130, "streamID": 1}]}
