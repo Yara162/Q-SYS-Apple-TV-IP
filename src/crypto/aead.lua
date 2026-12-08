@@ -8,6 +8,8 @@
 --                                               a bad tag)
 --   aead.label_nonce("PS-Msg05")             -> "\0\0\0\0PS-Msg05"
 --       pairing messages (pyatv Chacha20Cipher8byteNonce)
+--   aead.hap_nonce(n)                        -> 4 zero bytes, then n as 8
+--       bytes little-endian; AirPlay 2 HAP blocks (airplay/hap.lua)
 --   aead.counter_nonce(n)                    -> 8-byte little-endian n, then
 --       4 zero bytes; encrypted session frames (pyatv Chacha20Cipher with
 --       nonce_length=12: the counter as a 12-byte little-endian integer)
@@ -121,6 +123,12 @@ end
 
 function M.counter_nonce(n)
   return string.pack("<I8", n) .. "\0\0\0\0"
+end
+
+-- HAP (AirPlay 2) blocks: 4 zero bytes, then the 8-byte little-endian
+-- counter (pyatv Chacha20Cipher with an 8-byte nonce).
+function M.hap_nonce(n)
+  return "\0\0\0\0" .. string.pack("<I8", n)
 end
 
 return M

@@ -473,6 +473,41 @@ def gen_protobuf():
     write("protobuf", cases, "pyatv 0.18.0 protobuf serialisation of MRP messages")
 
 
+def gen_datastream():
+    from pyatv.auth.hap_session import HAPSession
+    from pyatv.protocols.airplay.channels import BaseDataStreamChannel as C, DataStreamMessage
+    from pyatv.protocols.mrp import messages
+    seek = messages.seek_to_position(42.5)
+    seek.uniqueIdentifier = "00000000-0000-0000-0000-000000000002"
+    state = music_set_state()
+    cfg = messages.client_updates_config()
+    cfg.uniqueIdentifier = "00000000-0000-0000-0000-000000000004"
+    seqno = 0x1_2345_6789
+    sync = C.encode_message(DataStreamMessage(b"sync" + 8 * b"\x00", b"comm", seqno, 0,
+                            C.encode_payload({"params": {"data": C.encode_protobufs([seek])}})))
+    two = C.encode_message(DataStreamMessage(b"sync" + 8 * b"\x00", b"comm", 0xAE5FA15BDB55C7AE, 0,
+                           C.encode_payload({"params": {"data": C.encode_protobufs([state, cfg])}})))
+    # ConfigureConnection-style: one message without a length prefix.
+    bare = C.encode_message(DataStreamMessage(b"sync" + 8 * b"\x00", b"comm", 7, 0,
+                            C.encode_payload({"params": {"data": cfg.SerializeToString()}})))
+    reply = C.encode_message(DataStreamMessage(b"rply" + 8 * b"\x00", 4 * b"\x00", seqno, 0, b""))
+    # HAP framing of a 2500-byte plaintext (three blocks) with fixed keys.
+    out_key, in_key = bytes(range(32)), bytes(range(32, 64))
+    hs = HAPSession()
+    hs.enable(out_key, in_key)
+    plain = bytes((i * 7) & 0xFF for i in range(2500))
+    sealed = hs.encrypt(plain)
+    cases = [
+        {"kind": "sync", "seqno_lua": str(seqno), "msgs_lua": "{ \"seek\" }", "packed": sync},
+        {"kind": "sync2", "seqno_lua": "0xAE5FA15BDB55C7AE", "msgs_lua": "{ \"set_state\", \"updates_config\" }",
+         "packed": two},
+        {"kind": "bare", "seqno_lua": "7", "msgs_lua": "{ \"updates_config\" }", "packed": bare},
+        {"kind": "reply", "seqno_lua": str(seqno), "packed": reply},
+        {"kind": "hap", "key": out_key, "plain": plain, "packed": sealed},
+    ]
+    write("datastream", cases, "pyatv 0.18.0 data stream channel frames and HAP framing")
+
+
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     gen_hkdf()
@@ -486,6 +521,7 @@ def main():
     gen_mdns()
     gen_bplist()
     gen_protobuf()
+    gen_datastream()
 
 
 if __name__ == "__main__":
