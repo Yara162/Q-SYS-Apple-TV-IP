@@ -466,6 +466,16 @@ def gen_protobuf():
     st = messages.set_connection_state()
     st.uniqueIdentifier = "00000000-0000-0000-0000-000000000003"
     cases.append({"kind": "connection_state", "packed": st.SerializeToString()})
+    from pyatv import const
+    rep = messages.repeat(const.RepeatState.All)
+    rep.uniqueIdentifier = "00000000-0000-0000-0000-000000000005"
+    cases.append({"kind": "repeat_all", "packed": rep.SerializeToString()})
+    shu = messages.shuffle(const.ShuffleState.Songs)
+    shu.uniqueIdentifier = "00000000-0000-0000-0000-000000000006"
+    cases.append({"kind": "shuffle_songs", "packed": shu.SerializeToString()})
+    nxt = messages.command(pb.CommandInfo_pb2.NextTrack)
+    nxt.uniqueIdentifier = "00000000-0000-0000-0000-000000000007"
+    cases.append({"kind": "next", "packed": nxt.SerializeToString()})
     cfg = messages.client_updates_config()
     cfg.uniqueIdentifier = "00000000-0000-0000-0000-000000000004"
     cases.append({"kind": "updates_config", "packed": cfg.SerializeToString()})
