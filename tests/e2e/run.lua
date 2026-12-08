@@ -46,6 +46,11 @@ end
 
 local function status(env) return env.Controls.Status.String end
 
+function logged(env, pattern)
+  for _, line in ipairs(env.log) do if line:find(pattern) then return true end end
+  return false
+end
+
 local function wait_status(env, text, seconds)
   return env.run(function() return status(env) == text end, seconds)
 end
@@ -94,6 +99,36 @@ check("Next sends media control 3", ev:find("MCC 3") ~= nil)
 check("Volume Up sends HID 8", ev:find("HID 8 1") ~= nil and ev:find("HID 8 2") ~= nil)
 env.set("App03Select", "Settings")
 check("choosing an app in the dropdown updates the slot", C.App03Name.String == "Settings")
+
+-- Playback controls and availability.
+check("availability LEDs follow the Apple TV's flags",
+  env.run(function() return C.AvailVolume.Boolean end, 5) and C.AvailPlay.Boolean and not C.AvailRewind.Boolean)
+env.trigger("SkipForward")
+env.press("FastForward"); env.release("FastForward")
+env.run(function() return fake_events():find("MCC 9") ~= nil end, 5)
+ev = fake_events()
+check("skip forward sends 10 s", ev:find("MCC 7 10.0") ~= nil, ev)
+check("fast forward begins and ends", ev:find("MCC 8") ~= nil and ev:find("MCC 9") ~= nil)
+
+-- Keyboard: no text field, then a focused one.
+env.trigger("KeyA")
+check("a key with no text field active does nothing",
+  env.run(function() return logged(env, "no text field") end, 5) and not C.KeyboardActive.Boolean)
+local ff = io.open("focus-text", "w"); ff:write("1"); ff:close()
+env.press("KeyShift")
+env.trigger("KeyA")
+env.release("KeyShift")
+env.trigger("KeyB")
+env.run(function() return fake_events():find("TEXT Ab") ~= nil end, 10)
+check("Shift+A then B types Ab", fake_events():find("TEXT Ab") ~= nil and C.KeyboardText.String == "Ab", C.KeyboardText.String)
+check("text field active LED on", C.KeyboardActive.Boolean == true)
+env.trigger("KeyBackspace")
+env.run(function() return fake_events():find("TEXT A\n") ~= nil end, 10)
+check("Backspace removes one character", fake_events():find("TEXT A\n") ~= nil, C.KeyboardText.String)
+env.set("KeyboardEntry", "café")
+env.run(function() return fake_events():find("TEXT café") ~= nil end, 10)
+check("Type & Enter replaces the text, including non-ASCII", fake_events():find("TEXT café") ~= nil, C.KeyboardText.String)
+os.remove("focus-text")
 finish(env)
 
 -------------------------------------------------------------- scenario 2

@@ -372,6 +372,40 @@ def gen_mdns():
     write("mdns", cases, "dnslib " + dnslib.version + " (uses name compression)")
 
 
+# ---------------------------------------------------------------- binary plist
+
+
+def gen_bplist():
+    import plistlib
+    from pyatv.protocols.companion.plist_payloads.rti_text_operations import (
+        get_rti_clear_text_payload, get_rti_input_text_payload)
+
+    session = bytes(range(16))
+    cases = [
+        {"kind": "clear", "session": session, "packed": get_rti_clear_text_payload(session)},
+        {"kind": "insert", "session": session, "text_lua": '"abc"',
+         "packed": get_rti_input_text_payload(session, "abc")},
+        {"kind": "insert", "session": session, "text_lua": '"caf\\u{E9} \\u{2615}"',
+         "packed": get_rti_input_text_payload(session, "caf\u00e9 \u2615")},
+    ]
+    # An input-side archive shaped like the Apple TV's _tiD: $top.sessionUUID
+    # is the session bytes; documentState.docSt.contextBeforeInput the text.
+    archive = plistlib.dumps({
+        "$version": 100000, "$archiver": "RTIKeyedArchiver",
+        "$top": {"sessionUUID": plistlib.UID(1), "documentState": plistlib.UID(2)},
+        "$objects": ["$null", session, {"docSt": plistlib.UID(3), "$class": plistlib.UID(5)},
+                     {"contextBeforeInput": plistlib.UID(4)}, "Plex sea\u00e9rch",
+                     {"$classname": "RTIDocumentState", "$classes": ["RTIDocumentState", "NSObject"]}],
+    }, fmt=plistlib.PlistFormat.FMT_BINARY, sort_keys=False)
+    cases.append({"kind": "archive", "session": session, "text_lua": '"Plex sea\\u{E9}rch"', "packed": archive})
+    # Assorted values: ints of every size, negative, real, bools, big dict.
+    misc = plistlib.dumps({"a": [0, 255, 256, 65536, 2**32, -1, 1.5, True, False],
+                           "b": {f"k{i}": i for i in range(20)}, "c": b"x" * 20, "d": "y" * 300},
+                          fmt=plistlib.PlistFormat.FMT_BINARY, sort_keys=False)
+    cases.append({"kind": "misc", "packed": misc})
+    write("bplist", cases, "Python plistlib binary output (pyatv RTI payloads and an input archive)")
+
+
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     gen_hkdf()
@@ -383,6 +417,7 @@ def main():
     gen_tlv8()
     gen_opack()
     gen_mdns()
+    gen_bplist()
 
 
 if __name__ == "__main__":

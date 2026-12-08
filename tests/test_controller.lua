@@ -164,3 +164,28 @@ t.test("50 app rows and a 117-app list stay well inside the Core's cap", functio
   t.eq(a:slot(50).name, "App 50")
   t.ok(env.max_callback < 150000, "largest callback " .. env.max_callback)
 end)
+
+t.test("with an IP set, a wrong Device name still connects and is replaced by the real name", function()
+  local env = start({ IPAddress = "10.0.5.118", DeviceName = "Wrong Name", Credentials = VALID_CREDS })
+  env.run(function() return #env.udps > 0 and #env.udps[1].sent > 0 end, 5)
+  env.udps[1]:deliver(H(mdns_vectors[2].packed), "10.0.5.118", 5353)
+  t.eq(#env.sockets, 1, "connects")
+  t.eq(env.Controls.DeviceName.String, "Living Room")
+end)
+
+t.test("credentials stay keyed by IP when Device name changes", function()
+  local env = fake.env({ net = "manual", properties = { ["Debug Output"] = "On" } })
+  local written = {}
+  env.io = { open = function(path, mode)
+    if mode == "w" then
+      return { write = function(_, s) written[path] = s end, close = function() end }
+    end
+    return nil
+  end }
+  env.Controls.IPAddress.String = "10.0.5.118"
+  env.Controls.DeviceName.String = "Anything"
+  controller.start(env)
+  env.run(nil, 2)
+  env.set("Credentials", VALID_CREDS)
+  t.ok(written["media/AppleTV-IP/10_0_5_118.txt"], "saved under the IP")
+end)

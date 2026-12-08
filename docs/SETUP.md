@@ -19,9 +19,9 @@ The plugin has no Sleep button for this reason. If someone puts the Apple TV to 
 
 1. Copy `AppleTV-IP.qplug` to your Q-SYS plugins folder (`Documents\QSC\Q-Sys Designer\Plugins`), then restart Designer.
 2. Drag **Apple TV IP** (folder "Smart Spaces WI") from Schematic Elements into the design. Use one plugin per Apple TV.
-3. Set either **Device name** or **IP address**:
-   - **Device name:** the Apple TV's name as shown in Settings > General > About > Name (for example "Living Room Apple TV"). The plugin finds it on the network by that name.
-   - **IP address:** use this if you prefer, or if discovery does not work across your network. Leave Device name blank.
+3. Set **IP address** or **Device name**:
+   - **IP address** (recommended, with a DHCP reservation): the plugin connects to the Apple TV at that address and shows the name it reports in Device name.
+   - **Device name**, with IP address blank: the Apple TV's name as shown in Settings > General > About > Name (for example "Living room Apple TV"; capitals don't matter). The plugin finds it on the network by that name.
 4. Deploy the design.
 
 ## Pairing
@@ -39,8 +39,9 @@ The credentials are saved in the plugin and in `media/AppleTV-IP/` on the Core. 
 ## Pages
 
 - **Setup:** Status, Device name, IP address, Pair, PIN, Unpair, Credentials.
-- **Remote:** d-pad and OK, Menu, Home, Play/Pause, Previous, Next, Volume + and −. Holding a key works like the Apple TV remote. Volume works only when the Apple TV controls the TV's or receiver's volume (Settings > Remotes and Devices > Volume Control, over HDMI-CEC or IR).
-- **Apps:** one row per app button. The **App Buttons** property (0–50, default 8) sets how many; 0 removes the page.
+- **Remote:** d-pad and OK, Menu, Home, Play/Pause, Previous, Next, Volume + and −, skip back and forward 10 s, rewind and fast-forward (hold), and LEDs showing which of these the playing app allows right now. Holding a key works like the Apple TV remote. Volume works only when the Apple TV controls the TV's or receiver's volume (Settings > Remotes and Devices > Volume Control, over HDMI-CEC or IR); the Vol LED shows whether it does. Over CEC or IR the Apple TV can only step the volume up and down, so there is no volume level fader.
+- **Keyboard:** types into the text field that is open on the Apple TV (a YouTube search, a sign-in box). Use the on-screen keys (Shift for capitals), or type a whole entry into **Type & Enter** and press Enter to replace the field's text. The **Text field** LED lights while the Apple TV is waiting for text, and the box beside it shows what is in the field. With no text field open, the keys do nothing.
+- **Apps:** one row per app button. The **App Buttons** property (0–50, default 8) sets how many; 0 removes the page. Each row's app name is also on an output pin (App01Name and so on) for labelling UCI buttons.
 - **About:** version, licence and credits.
 
 ## App buttons

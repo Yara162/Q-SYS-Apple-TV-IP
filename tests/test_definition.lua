@@ -22,19 +22,20 @@ t.test("every control has exactly one place across the pages", function()
     end
   end
   for _, ctl in ipairs(GetControls(props(8))) do
-    t.ok(placed[ctl.Name], "no place for " .. ctl.Name)
+    -- App name outputs are pins only (the launch button shows the name).
+    if not ctl.Name:match("^App%d%dName$") then t.ok(placed[ctl.Name], "no place for " .. ctl.Name) end
   end
 end)
 
-t.test("pages are Setup, Remote, Apps, About; no Apps page with 0 app buttons", function()
+t.test("pages are Setup, Remote, Keyboard, Apps, About; no Apps page with 0 app buttons", function()
   load_definition()
   local function names(n)
     local out = {}
     for _, p in ipairs(GetPages(props(n))) do out[#out + 1] = p.name end
     return table.concat(out, ",")
   end
-  t.eq(names(8), "Setup,Remote,Apps,About")
-  t.eq(names(0), "Setup,Remote,About")
+  t.eq(names(8), "Setup,Remote,Keyboard,Apps,About")
+  t.eq(names(0), "Setup,Remote,Keyboard,About")
 end)
 
 t.test("App Buttons decides how many slots exist", function()
@@ -89,8 +90,41 @@ t.test("App Buttons goes up to 50, and 50 rows each have one place", function()
     for name in pairs(layout) do t.ok(not placed[name], name); placed[name] = true end
   end
   for _, c in ipairs(GetControls(props(50))) do
-    t.ok(placed[c.Name], "no place for " .. c.Name)
+    if not c.Name:match("^App%d%dName$") then t.ok(placed[c.Name], "no place for " .. c.Name) end
     count = count + 1
   end
   t.ok(placed["App50Launch"], "App50Launch")
+end)
+
+t.test("every key the controller handles exists as a control", function()
+  load_definition()
+  local names = {}
+  for _, c in ipairs(GetControls(props(8))) do names[c.Name] = true end
+  local controller = require("plugin.controller")
+  for name in pairs(controller.KEYS) do t.ok(names[name], name) end
+  for name in pairs(controller.FLAGS) do t.ok(names[name], name) end
+  for _, n in ipairs({ "KeyShift", "KeyBackspace", "KeyClear", "KeyboardEntry", "KeyboardText", "KeyboardActive",
+    "SkipBack", "SkipForward", "Rewind", "FastForward" }) do
+    t.ok(names[n], n)
+  end
+end)
+
+t.test("every control and graphic stays inside its page's background", function()
+  load_definition()
+  for _, n in ipairs({ 0, 8, 50 }) do
+    for i, page in ipairs(GetPages(props(n))) do
+      local layout, graphics = GetControlLayout(props(n, i))
+      local bw, bh = graphics[1].Size[1], graphics[1].Size[2]
+      local function inside(what, pos, size)
+        t.ok(pos[1] >= 0 and pos[2] >= 0 and pos[1] + size[1] <= bw and pos[2] + size[2] <= bh,
+          string.format("%s on %s (%d apps) at %d,%d size %dx%d, background %dx%d",
+            what, page.name, n, pos[1], pos[2], size[1], size[2], bw, bh))
+      end
+      for name, e in pairs(layout) do inside(name, e.Position, e.Size) end
+      for j = 2, #graphics do
+        local g = graphics[j]
+        if g.Position and g.Size then inside(g.Text or g.Type, g.Position, g.Size) end
+      end
+    end
+  end
 end)

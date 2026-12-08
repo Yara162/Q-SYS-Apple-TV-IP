@@ -9,7 +9,10 @@ Apple TV on tvOS 27.2.1 did in the phase 0 capture, and prints one line per
 event to stdout:
 
     PAIRED / VERIFIED / SESSION / HID <code> <state> / LAUNCH <bundle id> /
-    MCC <command> / DROPPED / ERROR <text>
+    MCC <command> [<argument>] / TEXT <text field contents> / DROPPED / ERROR <text>
+
+A text field counts as focused while a file named "focus-text" exists in the
+working directory; _tiStart then returns an RTI archive with its contents.
 
 A small DNS responder on UDP answers _companion-link._tcp.local queries.
 If a file named "drop-next" exists in the working directory when a
@@ -24,6 +27,7 @@ import argparse
 import asyncio
 import binascii
 import os
+import plistlib
 import sys
 
 from cryptography.exceptions import InvalidSignature
@@ -42,6 +46,41 @@ SERVICE = "_companion-link._tcp.local"
 # The client's long-term public key, learned at pair-setup (kept across
 # connections, like a real Apple TV).
 CLIENT_LTPK = {}
+
+# The text field's state, shared across connections.
+TEXT = {"value": "", "session": bytes(range(16))}
+
+
+def text_archive():
+    """An RTI input archive like the Apple TV's _tiD."""
+    return plistlib.dumps({
+        "$version": 100000, "$archiver": "RTIKeyedArchiver",
+        "$top": {"sessionUUID": plistlib.UID(1), "documentState": plistlib.UID(2)},
+        "$objects": ["$null", TEXT["session"], {"docSt": plistlib.UID(3)},
+                     {"contextBeforeInput": plistlib.UID(4)}, TEXT["value"]],
+    }, fmt=plistlib.PlistFormat.FMT_BINARY)
+
+
+def apply_text_operation(payload):
+    """Apply pyatv-style RTI payloads: clear (textToAssert) or insert text."""
+    archive = plistlib.loads(payload)
+    objects = archive["$objects"]
+
+    def get(obj, key):
+        value = obj.get(key)
+        return objects[value.data] if isinstance(value, plistlib.UID) else value
+
+    ops = get(archive["$top"], "textOperations")
+    session = get(get(ops, "targetSessionUUID"), "NS.uuidbytes")
+    if session != TEXT["session"]:
+        emit("ERROR text operation for another session")
+        return
+    if "textToAssert" in ops:
+        TEXT["value"] = ""
+    output = get(ops, "keyboardOutput")
+    if output and "insertionText" in output:
+        TEXT["value"] += get(output, "insertionText")
+    emit(f"TEXT {TEXT['value']}")
 
 
 def emit(line):
@@ -152,7 +191,12 @@ class FakeConnection(CompanionServerAuth, asyncio.Protocol):
     def handle_message(self, message):
         name, msg_type = message.get("_i"), message.get("_t")
         if msg_type == 1:
-            return  # events such as _interest
+            if name == "_interest" and "_iMC" in message.get("_c", {}).get("_regEvents", []):
+                # Play, Pause, Next, Previous, Volume, SkipForward, SkipBackward
+                self.send_to_client(FrameType.E_OPACK, {"_i": "_iMC", "_t": 1, "_x": 1, "_c": {"_mcF": 1807}})
+            elif name == "_tiC":
+                apply_text_operation(message["_c"]["_tiD"])
+            return
         if name == "_systemInfo":
             self.reply(message, {"name": NAME, "model": "AppleTV14,1"})
         elif name == "_touchStart":
@@ -166,8 +210,15 @@ class FakeConnection(CompanionServerAuth, asyncio.Protocol):
         elif name == "TVRCSessionStart":
             self.reply(message, {"ProtocolVersionKey": "1.2"})
         elif name == "_tiStart":
+            if os.path.exists("focus-text"):
+                self.reply(message, {"_tiD": text_archive()})
+            else:
+                self.reply(message, {})
+            if not getattr(self, "session_reported", False):
+                self.session_reported = True
+                emit("SESSION")
+        elif name == "_tiStop":
             self.reply(message, {})
-            emit("SESSION")
         elif name == "FetchLaunchableApplicationsEvent":
             self.reply(message, {
                 "tv.twitch": "Twitch",
@@ -180,8 +231,10 @@ class FakeConnection(CompanionServerAuth, asyncio.Protocol):
             emit(f"LAUNCH {message['_c']['_bundleID']}")
             self.reply(message, {})
         elif name == "_mcc":
-            emit(f"MCC {message['_c']['_mcc']}")
-            self.reply(message, {})
+            content = message["_c"]
+            arg = content.get("_skpS", content.get("_vol"))
+            emit(f"MCC {content['_mcc']}" + (f" {arg}" if arg is not None else ""))
+            self.reply(message, {"_vol": 0.5} if content["_mcc"] == 5 else {})
         elif name == "_hidC":
             content = message["_c"]
             emit(f"HID {content['_hidC']} {content['_hBtS']}")

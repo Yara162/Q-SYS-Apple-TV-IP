@@ -15,6 +15,10 @@
 --                                        with s.err; incoming frames must
 --                                        be handled in arrival order
 --   s:pending() -> number of requests awaiting a reply
+--   s.defer                              optional fn(f): run f later (on the
+--                                        Core, in a fresh timer callback), so
+--                                        a reply handler's work does not share
+--                                        a callback with the decryption
 --
 -- Outgoing messages are sealed at once (they are small); large incoming
 -- frames (an app list is about 3.5 KB) are decrypted as tasks.
@@ -130,7 +134,11 @@ function Session:receive_task(frame_type, header, payload)
           self.err = err
           return false
         end
-        self:dispatch(msg)
+        if self.defer then
+          self.defer(function() self:dispatch(msg) end)
+        else
+          self:dispatch(msg)
+        end
         return true
       end, opack.decode_cost(#payload) + 2000 },
   })
